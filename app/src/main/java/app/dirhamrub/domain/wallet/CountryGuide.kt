@@ -63,8 +63,9 @@ data class CountryGuides(val version: LocalDate, val countries: Map<String, Coun
         return countries.values.filter { Countries.byIso(it.iso)?.currency == spend }.singleOrNull()
     }
 
-    /** Более свежая из двух копий (встроенной и скачанной). */
-    fun newer(other: CountryGuides?): CountryGuides = if (other != null && other.version.isAfter(version)) other else this
+    /** Обновление справочника должно содержать все страны предыдущей копии. */
+    fun newer(other: CountryGuides?): CountryGuides =
+        if (other != null && other.version.isAfter(version) && other.countries.keys.containsAll(countries.keys)) other else this
 }
 
 /**
@@ -112,7 +113,7 @@ object CountryGuideParser {
         }
         flush()
         val v = version ?: return null
-        return CountryGuides(v, result)
+        return if (result.isEmpty()) null else CountryGuides(v, result)
     }
 
     private fun date(s: String): LocalDate? = runCatching { LocalDate.parse(s) }.getOrNull()

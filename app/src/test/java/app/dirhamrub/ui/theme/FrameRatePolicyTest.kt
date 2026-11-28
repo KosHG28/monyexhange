@@ -1,5 +1,8 @@
 package app.dirhamrub.ui.theme
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,6 +35,39 @@ class FrameRatePolicyTest {
         }
         assertTrue(policy.boost(3199))
         assertFalse(policy.boost(3200))
+    }
+
+    @Test fun `only a fresh touch boost needs to wake the controller`() {
+        val policy = FrameRatePolicy()
+        assertFalse(policy.interaction(0))
+        policy.foreground(true)
+        assertTrue(policy.interaction(100))
+        assertFalse(policy.interaction(1200))
+        assertEquals(1100L, policy.expiryDelay(1300))
+        assertTrue(policy.interaction(2400))
+        policy.reduced(true)
+        assertFalse(policy.interaction(2500))
+    }
+
+    @Test fun `pointer activity ignores hover and a stationary hold`() {
+        fun change(wasPressed: Boolean, isPressed: Boolean, x: Float = 0f) = PointerInputChange(
+            id = PointerId(0), uptimeMillis = 10, position = Offset(x, 0f), pressed = isPressed,
+            previousUptimeMillis = 0, previousPosition = Offset.Zero, previousPressed = wasPressed,
+            isInitiallyConsumed = false,
+        )
+        assertFalse(change(false, false, 10f).requestsHighFrameRate())
+        assertFalse(change(true, true).requestsHighFrameRate())
+        assertTrue(change(false, true).requestsHighFrameRate())
+        assertTrue(change(true, true, 10f).requestsHighFrameRate())
+        assertTrue(change(true, false).requestsHighFrameRate())
+    }
+
+    @Test fun `a single nominal refresh rate needs no boost override`() {
+        assertNull(higherRefreshRate(emptySequence()))
+        assertNull(higherRefreshRate(sequenceOf(60f)))
+        assertNull(higherRefreshRate(sequenceOf(59.94f, 60f)))
+        assertEquals(90f, higherRefreshRate(sequenceOf(60f, 90f)))
+        assertEquals(120f, higherRefreshRate(sequenceOf(120f, 60f, 90f)))
     }
 
     @Test fun `overlapping animations cannot release each others request`() {

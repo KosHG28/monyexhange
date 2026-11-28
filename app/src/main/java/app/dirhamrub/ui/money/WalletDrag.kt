@@ -9,13 +9,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import app.dirhamrub.ui.main.autoScrollDrag
 import app.dirhamrub.ui.main.moved
-import app.dirhamrub.ui.main.frameScrollDistance
 import app.dirhamrub.ui.theme.Haptic
 import app.dirhamrub.ui.theme.rememberHaptics
 import kotlin.math.abs
@@ -27,7 +26,7 @@ internal class WalletDrag(private val initial: List<String>) {
         private set
     private var center by mutableFloatStateOf(0f)
     private var height = 0
-    private var pointer = 0f
+    private var pointer by mutableFloatStateOf(0f)
 
     val overlayY: Float get() = center - height / 2f
 
@@ -95,17 +94,10 @@ internal fun Modifier.walletDragGesture(drag: WalletDrag, scroll: LazyListState,
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
-    LaunchedEffect(drag, drag.held, scroll, edge, speed) {
-        if (drag.held == null) return@LaunchedEffect
-        var previous = withFrameNanos { it }
-        while (drag.held != null) {
-            withFrameNanos { now ->
-                val step = frameScrollDistance(previous, now, speed)
-                previous = now
-                val delta = drag.scrollDelta(scroll, edge, step)
-                if (delta != 0f && scroll.dispatchRawDelta(delta) != 0f) drag.reorder(scroll)
-            }
-        }
+    LaunchedEffect(drag, scroll, edge, speed) {
+        autoScrollDrag(scroll, speed, edgeFraction = {
+            if (drag.held == null) 0f else drag.scrollDelta(scroll, edge, 1f)
+        }) { drag.reorder(scroll) }
     }
     return pointerInput(drag, scroll, haptics) {
         detectDragGesturesAfterLongPress(

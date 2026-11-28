@@ -21,8 +21,12 @@ internal class FrameRatePolicy(private val touchBoostMs: Long = 1_200L) {
         if (active) animations += owner else animations -= owner
     }
 
-    fun interaction(now: Long) {
-        if (foreground && !reduced) interactionUntil = now + touchBoostMs
+    /** An existing timeout can check the extended deadline when it wakes. */
+    fun interaction(now: Long): Boolean {
+        if (!foreground || reduced) return false
+        val needsWake = now >= interactionUntil
+        interactionUntil = now + touchBoostMs
+        return needsWake
     }
 
     fun boost(now: Long): Boolean = foreground && !reduced && (animations.isNotEmpty() || now < interactionUntil)
@@ -30,6 +34,17 @@ internal class FrameRatePolicy(private val touchBoostMs: Long = 1_200L) {
     /** null: sleep until a new event; positive: wake once when the finite touch lease expires. */
     fun expiryDelay(now: Long): Long? =
         if (foreground && !reduced && animations.isEmpty() && now < interactionUntil) interactionUntil - now else null
+}
+
+/** Modes close enough to be the same nominal rate (for example 59.94 and 60 Hz). */
+internal fun higherRefreshRate(rates: Sequence<Float>): Float? {
+    var lowest = Float.POSITIVE_INFINITY
+    var highest = 0f
+    for (rate in rates) {
+        lowest = minOf(lowest, rate)
+        highest = maxOf(highest, rate)
+    }
+    return highest.takeIf { it - lowest >= 1f }
 }
 
 /** Ignore sensor jitter below roughly one dp of highlight displacement on a 400-dp screen. */

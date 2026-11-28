@@ -106,7 +106,8 @@
     <string name="widget_desc">Лучшая карта и сумма в местной валюте</string>
     <string name="widget_locked">Виджет — в Pro. Коснитесь, чтобы открыть</string>
     <string name="widget_best">%1$s · выгоднее всего</string>
-    <string name="widget_cbr">По курсу ЦБ — карт пока нет</string>
+    <string name="widget_cbr">По курсу ЦБ</string>
+    <string name="widget_unionpay">По курсу UnionPay</string>
     <string name="widget_no_rate">Нет курса — откройте приложение</string>
     <string name="saved_a11y">Сохранено</string>
     <string name="editor_saving">Сохраняем…</string>

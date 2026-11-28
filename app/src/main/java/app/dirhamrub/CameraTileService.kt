@@ -26,6 +26,7 @@ class CameraTileService : TileService() {
     @SuppressLint("StartActivityAndCollapseDeprecated")
     private fun openCamera() {
         val intent = Intent(this, MainActivity::class.java)
+            .setAction("$packageName.OPEN_CAMERA_TILE")
             .putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_CAMERA)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

@@ -1,8 +1,18 @@
 package app.dirhamrub.ui.main
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,5 +48,45 @@ class PaymentDragTest {
         val oneTwenty = frameScrollDistance(0L, 8_333_333L, speed)
         assertEquals(sixty, oneTwenty * 2f, 0.001f)
         assertEquals(0f, frameScrollDistance(100L, 0L, speed), 0f)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `auto scroll requests frames only at an edge that can scroll`() = runTest {
+        val scroll = ScrollState(0)
+        val edge = mutableFloatStateOf(0f)
+        val clock = BroadcastFrameClock()
+        backgroundScope.launch(StandardTestDispatcher(testScheduler) + clock) {
+            autoScrollDrag(scroll, 420f, { edge.floatValue }) { }
+        }
+        runCurrent()
+        assertFalse(clock.hasAwaiters)
+
+        fun moveToEdge(fraction: Float) {
+            Snapshot.withMutableSnapshot { edge.floatValue = fraction }
+            runCurrent()
+        }
+
+        moveToEdge(-1f)
+        assertFalse(clock.hasAwaiters)
+
+        moveToEdge(1f)
+        assertTrue(clock.hasAwaiters)
+        clock.sendFrame(0)
+        runCurrent()
+        clock.sendFrame(16_666_667)
+        runCurrent()
+        assertEquals(7, scroll.value)
+
+        moveToEdge(0f)
+        assertFalse(clock.hasAwaiters)
+
+        moveToEdge(-1f)
+        assertTrue(clock.hasAwaiters)
+        clock.sendFrame(33_333_334)
+        runCurrent()
+        clock.sendFrame(50_000_001)
+        runCurrent()
+        assertEquals(0, scroll.value)
+        assertFalse(clock.hasAwaiters)
     }
 }

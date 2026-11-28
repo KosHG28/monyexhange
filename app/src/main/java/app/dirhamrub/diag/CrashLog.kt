@@ -5,6 +5,8 @@ import android.os.Build
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.LocalDateTime
 
 /**
@@ -29,8 +31,9 @@ object CrashLog {
     /** Показали — убираем из «нового», но храним как последнее: его видно в настройках. */
     fun clear(context: Context) {
         val new = file(context)
-        if (new.exists()) runCatching { new.copyTo(seen(context), overwrite = true) }
-        new.delete()
+        if (new.exists()) runCatching {
+            Files.move(new.toPath(), seen(context).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     /** Последнее падение — новое или уже показанное; null — падений не было. */

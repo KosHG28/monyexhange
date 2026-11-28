@@ -3,7 +3,10 @@ package app.dirhamrub.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.Window
@@ -23,6 +26,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
@@ -45,13 +49,14 @@ fun AdaptiveFrameRate(content: @Composable () -> Unit) {
     val scroll = remember(controller) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (consumed != Offset.Zero || available != Offset.Zero) controller.interaction()
+                if (consumed != Offset.Zero) controller.interaction()
                 return Offset.Zero
             }
         }
     }
     SideEffect { controller.reduced(reduce) }
     DisposableEffect(controller, lifecycle) {
+        val stopObservingDisplay = controller.observeLegacyDisplay()
         controller.foreground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         val observer = LifecycleEventObserver { _, _ ->
             controller.foreground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -66,6 +71,7 @@ fun AdaptiveFrameRate(content: @Composable () -> Unit) {
         view.addOnAttachStateChangeListener(attachment)
         lifecycle.addObserver(observer)
         onDispose {
+            stopObservingDisplay()
             view.removeOnAttachStateChangeListener(attachment)
             lifecycle.removeObserver(observer)
             controller.foreground(false)
@@ -80,13 +86,16 @@ fun AdaptiveFrameRate(content: @Composable () -> Unit) {
             // Observe only; taps, long presses, multi-touch and scrolling keep their original handlers.
             awaitPointerEventScope {
                 while (true) {
-                    awaitPointerEvent(PointerEventPass.Initial)
-                    controller.interaction()
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.changes.any { it.requestsHighFrameRate() }) controller.interaction()
                 }
             }
         }) { content() }
     }
 }
+
+internal fun PointerInputChange.requestsHighFrameRate(): Boolean =
+    pressed != previousPressed || (pressed && position != previousPosition)
 
 /** Independent animation leases cannot cancel each other's high refresh request. */
 @Composable
@@ -100,22 +109,62 @@ fun HighFrameRate(active: Boolean) {
 }
 
 private class FrameRateController(private val view: View, private val window: Window?) {
+    private data class DisplayResolution(val id: Int, val width: Int, val height: Int)
+
     private val policy = FrameRatePolicy()
     private val events = Channel<Unit>(Channel.CONFLATED)
-    private var applied: Boolean? = null
+    private var appliedCategory: Boolean? = null
+    private var legacyResolution: DisplayResolution? = null
+    private var legacyBoostRate: Float? = null
     private val originalWindowRate = window?.attributes?.preferredRefreshRate ?: 0f
     private val originalViewRate = if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate else 0f
-    private fun highRate(): Float = view.display?.let { display ->
-        val current = display.mode
-        display.supportedModes.filter { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
-            .maxOfOrNull { it.refreshRate }
-    } ?: 0f
 
-    fun invalidate() { applied = null; events.trySend(Unit) }
+    fun observeLegacyDisplay(): () -> Unit {
+        if (Build.VERSION.SDK_INT >= 35 || window == null) return {}
+        val manager = view.context.getSystemService(DisplayManager::class.java)
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = updateLegacyDisplay()
+            override fun onDisplayRemoved(displayId: Int) = updateLegacyDisplay()
+            override fun onDisplayChanged(displayId: Int) = updateLegacyDisplay(force = view.display?.displayId == displayId)
+        }
+        val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateLegacyDisplay() }
+        manager?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        view.addOnLayoutChangeListener(layout)
+        updateLegacyDisplay(force = true)
+        return {
+            manager?.unregisterDisplayListener(listener)
+            view.removeOnLayoutChangeListener(layout)
+        }
+    }
+
+    private fun updateLegacyDisplay(force: Boolean = false) {
+        val display = view.display
+        val current = display?.mode
+        val resolution = current?.let { DisplayResolution(display.displayId, it.physicalWidth, it.physicalHeight) }
+        if (!force && resolution == legacyResolution) return
+        legacyResolution = resolution
+        val rate = if (resolution == null) null else higherRefreshRate(
+            display.supportedModes.asSequence()
+                .filter { it.physicalWidth == resolution.width && it.physicalHeight == resolution.height }
+                .map { it.refreshRate },
+        )
+        if (legacyBoostRate != rate) {
+            legacyBoostRate = rate
+            events.trySend(Unit)
+        }
+    }
+
+    fun invalidate() {
+        appliedCategory = null
+        if (Build.VERSION.SDK_INT < 35 && window != null) updateLegacyDisplay(force = true)
+        events.trySend(Unit)
+    }
     fun foreground(value: Boolean) { policy.foreground(value); events.trySend(Unit) }
     fun reduced(value: Boolean) { policy.reduced(value); events.trySend(Unit) }
     fun animation(owner: Any, active: Boolean) { policy.animation(owner, active); events.trySend(Unit) }
-    fun interaction() { policy.interaction(SystemClock.uptimeMillis()); events.trySend(Unit) }
+    fun interaction() {
+        if (policy.interaction(SystemClock.uptimeMillis())) events.trySend(Unit)
+    }
 
     suspend fun observe() {
         while (true) {
@@ -127,29 +176,31 @@ private class FrameRateController(private val view: View, private val window: Wi
     }
 
     private fun apply(high: Boolean) {
-        if (applied == high) return
-        applied = high
         if (Build.VERSION.SDK_INT >= 35) {
+            if (appliedCategory == high) return
+            appliedCategory = high
             // NO_PREFERENCE relinquishes our vote, allowing the system/panel to choose its idle rate.
             category(view, if (high) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
         } else {
-            // Legacy devices: a temporary preference at the current resolution; zero restores system choice.
-            window?.let { w ->
-                val attributes = w.attributes
-                attributes.preferredRefreshRate = if (high) highRate() else 0f
-                w.attributes = attributes
-            }
+            val boost = legacyBoostRate.takeIf { high }
+            setWindowRate(boost ?: originalWindowRate)
         }
     }
 
     fun restore() {
         if (Build.VERSION.SDK_INT >= 35) category(view, originalViewRate)
-        else window?.let { w ->
+        else setWindowRate(originalWindowRate)
+        appliedCategory = null
+    }
+
+    private fun setWindowRate(rate: Float) {
+        window?.let { w ->
             val attributes = w.attributes
-            attributes.preferredRefreshRate = originalWindowRate
-            w.attributes = attributes
+            if (attributes.preferredRefreshRate != rate) {
+                attributes.preferredRefreshRate = rate
+                w.attributes = attributes
+            }
         }
-        applied = null
     }
 }
 

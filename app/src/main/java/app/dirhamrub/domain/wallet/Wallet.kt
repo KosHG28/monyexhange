@@ -200,8 +200,17 @@ data class Wallet(
      * [selectedId] == null — «автовыбор»: считаем лучшим. Ручной выбор не теряется: вернулись
      * к валюте наличных — снова выбраны наличные.
      */
-    fun pick(bestId: String?): BankCard? =
-        usable.firstOrNull { it.id == selectedId } ?: usable.firstOrNull { it.id == bestId } ?: usable.firstOrNull()
+    fun pick(bestId: String?): BankCard? {
+        var first: BankCard? = null
+        var best: BankCard? = null
+        for (card in cards) {
+            if (!card.canPay(spend)) continue
+            if (card.id == selectedId) return card
+            if (first == null) first = card
+            if (best == null && card.id == bestId) best = card
+        }
+        return best ?: first
+    }
 
     /** Выбрали способ касанием: лучший — снова автовыбор (дальше считаем лучшим, каким бы он ни стал). */
     fun choose(id: String, bestId: String?): Wallet = copy(selectedId = id.takeIf { it != bestId })

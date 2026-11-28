@@ -1,6 +1,7 @@
 package app.dirhamrub.ui.camera
 
 import android.graphics.Paint
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +40,12 @@ fun PriceOverlay(
     val clock = remember { mutableLongStateOf(0L) }
     LaunchedEffect(frame, reduceMotion) {
         if (reduceMotion) return@LaunchedEffect
-        snapshotFlow { frame.value }.collectLatest { f ->
-            while (true) {
-                val now = withFrameMillis { it }
-                clock.longValue = now
-                if (f.labels.none { now - it.shownAt < REVEAL_MS }) break
+        snapshotFlow {
+            if (reveal.value) null else frame.value.labels.maxOfOrNull { it.shownAt + REVEAL_MS }
+        }.collectLatest { deadline ->
+            if (deadline == null) return@collectLatest
+            while (SystemClock.uptimeMillis() < deadline) {
+                withFrameMillis { clock.longValue = SystemClock.uptimeMillis() }
             }
         }
     }
@@ -88,7 +90,8 @@ fun PriceOverlay(
         // Палец на экране — показываем настоящие ценники без меток.
         if (reveal.value) return@Canvas
         val labels = frame.value.labels
-        val now = clock.longValue
+        if (labels.isEmpty()) return@Canvas
+        val now = maxOf(clock.longValue, SystemClock.uptimeMillis())
         drawIntoCanvas { canvas ->
             val c = canvas.nativeCanvas
             // Сначала обычные плашки, фокус — поверх.

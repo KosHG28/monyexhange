@@ -85,6 +85,14 @@ class CountryGuideTest {
         assertTrue(!ae.isStale(LocalDate.of(2026, 12, 1)))
     }
 
+    @Test fun `unusable or partial download cannot remove available countries`() {
+        val local = CountryGuideParser.parse(sample)!!
+        val nextVersion = local.version.plusDays(1)
+        assertNull(CountryGuideParser.parse("version=$nextVersion\n"))
+        val partial = CountryGuideParser.parse("version=$nextVersion\n[JP]\nupdated=$nextVersion\nvisa=yes|Принимают")!!
+        assertEquals(local, local.newer(partial))
+    }
+
     @Test
     fun `встроенный файл разбирается целиком`() {
         // Из сборки Android тесты идут в папке app/, из tools/domain-check — в корне репозитория или в tools/domain-check.

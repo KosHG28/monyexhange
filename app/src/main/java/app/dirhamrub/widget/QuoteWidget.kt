@@ -85,7 +85,8 @@ class QuoteWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_sum, "${if (approx) "≈ " else ""}$sum ${home.mark}")
             views.setTextViewText(
                 R.id.widget_card,
-                best?.let { context.getString(R.string.widget_best, it.card.name) } ?: context.getString(R.string.widget_cbr),
+                best?.let { context.getString(R.string.widget_best, it.card.name) }
+                    ?: context.getString(if (quote.viaUnionPay) R.string.widget_unionpay else R.string.widget_cbr),
             )
         }
         views.setOnClickPendingIntent(R.id.widget_root, open(context, null))

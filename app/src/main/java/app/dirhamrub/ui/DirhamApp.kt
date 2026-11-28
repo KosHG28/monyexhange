@@ -5,6 +5,7 @@ import app.dirhamrub.ui.pro.ProScreen
 import app.dirhamrub.domain.AppIcon
 import app.dirhamrub.data.ReceiptShots
 import app.dirhamrub.data.ProFeatures
+import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.Springs
 import app.dirhamrub.domain.wallet.CardKind
 import android.app.StatusBarManager
@@ -273,7 +274,7 @@ fun DirhamApp(
         if (reduceWelcome || !initialState || targetState) snap()
         else tween(TRIP_CARD_FLIGHT_DURATION, easing = TripEasing)
     }, label = "tripCardFlight") { if (it) 0f else 1f }
-    app.dirhamrub.ui.theme.HighFrameRate(navigation.isRunning)
+    HighFrameRate(navigation.isRunning)
     CompositionLocalProvider(LocalCardFlight provides cardFlight) {
     androidx.compose.animation.SharedTransitionLayout {
     val sharedScope = this
@@ -361,6 +362,19 @@ fun DirhamApp(
             morph = morph, addPurchase = addPurchase)
     }
 
+    val reduceMotion = LocalReduceMotion.current
+    val reveal = remember { Animatable(if (cameraOpen) 1f else 0f) }
+    LaunchedEffect(cameraOpen, reduceMotion) {
+        val target = if (cameraOpen) 1f else 0f
+        if (reduceMotion) {
+            reveal.snapTo(target)
+        } else {
+            reveal.animateTo(target, tween(if (cameraOpen) 420 else 340, easing = FastOutSlowInEasing))
+        }
+    }
+    val cameraShown by remember { derivedStateOf { cameraOpen || reveal.value > 0f } }
+    HighFrameRate(!reduceMotion && reveal.isRunning)
+
     PageUnderlay(
         pageOnTop = guideOpen || settingsOpen || moneyOpen || proOpen,
         editorOnTop = editing?.let { it.fromMain && it.morph == null } == true && !editorClosing,
@@ -389,9 +403,10 @@ fun DirhamApp(
             onRefreshRates = vm::refreshRates,
             onOpenCamera = { cameraOpen = true },
             onCameraPlaced = { cameraOrigin = it },
+            animateChanges = !guideOpen && !settingsOpen && !moneyOpen && !proOpen && !cardStyleOpen &&
+                !currenciesOpen && !cameraShown && !cameraFromTile && editing == null,
         )
     }
-    val reduceMotion = LocalReduceMotion.current
     SlidePage(guideOpen) {
         CountryGuideScreen(
             guide = guide,
@@ -409,6 +424,7 @@ fun DirhamApp(
         enter = if (reduceMotion) EnterTransition.None else Springs.bottomIn,
         exit = if (reduceMotion) ExitTransition.None else Springs.bottomOut,
     ) {
+        HighFrameRate(!reduceMotion && transition.isRunning)
         CountryScreen(
             spend = state.wallet.spend,
             home = state.wallet.home,
@@ -468,16 +484,6 @@ fun DirhamApp(
         }
     }
     // Камера раскрывается кругом из кнопки «Ценник» и сворачивается в неё обратно; главный экран — под ней.
-    val reveal = remember { Animatable(if (cameraOpen) 1f else 0f) }
-    LaunchedEffect(cameraOpen, reduceMotion) {
-        val target = if (cameraOpen) 1f else 0f
-        if (reduceMotion) {
-            reveal.snapTo(target)
-        } else {
-            reveal.animateTo(target, tween(if (cameraOpen) 420 else 340, easing = FastOutSlowInEasing))
-        }
-    }
-    val cameraShown by remember { derivedStateOf { cameraOpen || reveal.value > 0f } }
     if (cameraShown) {
         if (cameraOpen) {
             LaunchedEffect(Unit) { vm.markCameraUsed() }

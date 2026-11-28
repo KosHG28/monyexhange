@@ -22,7 +22,15 @@ import app.dirhamrub.ui.theme.LocalReduceMotion
 
 /** Цифры и разделители всегда рисуются вместе. Переход начинается уже с нового значения. */
 @Composable
-fun TypingText(text: String, style: TextStyle, color: Color, fractionColor: Color, empty: Boolean, modifier: Modifier = Modifier) {
+fun TypingText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    fractionColor: Color,
+    empty: Boolean,
+    modifier: Modifier = Modifier,
+    animateChanges: Boolean = true,
+) {
     val fraction = SpanStyle(color = fractionColor, fontSize = style.fontSize * 0.82f)
     val formatted = remember(text, fraction) {
         buildAnnotatedString {
@@ -33,7 +41,7 @@ fun TypingText(text: String, style: TextStyle, color: Color, fractionColor: Colo
     }
     val offset = remember { Animatable(0f) }
     var previous by remember { mutableStateOf(text) }
-    val reduce = LocalReduceMotion.current
+    val reduce = LocalReduceMotion.current || !animateChanges
     HighFrameRate(!reduce && offset.isRunning)
     LaunchedEffect(text, empty, reduce) {
         val changed = text != previous

@@ -188,6 +188,13 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     private fun publish() {
+        if (lastTracked.isEmpty()) {
+            shownAt.clear()
+            colors.clear()
+            focusId = NO_FOCUS
+            _frames.value = LabelFrame.EMPTY
+            return
+        }
         val home = home
         val spend = spend
         val rate = homePerUnit
@@ -296,7 +303,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 sourceCurrency = snapshotCurrencies[t.id],
             )
         }
-        _frames.value = LabelFrame(labels, ++version)
+        _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else LabelFrame(labels, ++version)
     }
 
     /**

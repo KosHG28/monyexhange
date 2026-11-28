@@ -89,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -193,6 +194,7 @@ fun MainScreen(
     onOpenCamera: () -> Unit,
     /** Центр клавиши камеры на экране — из неё раскрывается камера. */
     onCameraPlaced: (Offset) -> Unit = {},
+    animateChanges: Boolean = true,
 ) {
     val state by states.collectAsStateWithLifecycle()
     val colors = AppTheme.colors
@@ -214,8 +216,8 @@ fun MainScreen(
                 countryOffer != null -> CountryBanner(countryOffer, onCountry)
                 tileOffer -> TileBanner(onTileOffer)
             }
-            Hero(state, short, compactAdd, onSelectLine)
-            PriceField(state)
+            Hero(state, short, compactAdd, animateChanges, onSelectLine)
+            PriceField(state, animateChanges)
             val hint = when (state.inputLimit) {
                 InputLimit.WHOLE -> stringResource(R.string.key_limit_whole)
                 InputLimit.FRACTION -> stringResource(R.string.key_limit_fraction, state.fractionDigits)
@@ -256,7 +258,7 @@ fun MainScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                 )
             } else {
-                PayList(state, cards, paymentsScroll, onSelectCard, onEditCard, onReorderPayments)
+                PayList(state, cards, paymentsScroll, animateChanges, onSelectCard, onEditCard, onReorderPayments)
             }
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -391,7 +393,7 @@ private fun approxNow(state: MainUiState): Boolean =
  * Длинное число уменьшает шрифт, чтобы остаться в одну строку. Касание — ввод в рублях (и обратно).
  */
 @Composable
-private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, onSelectLine: (Line) -> Unit) {
+private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, animateChanges: Boolean, onSelectLine: (Line) -> Unit) {
     val colors = AppTheme.colors
     val homeInput = state.active == Line.HOME
     val currency = if (homeInput) state.wallet.spend else state.wallet.home
@@ -438,10 +440,13 @@ private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, onSelectLine
     val maxSize = if (short) 72f else 92f
     // Сумма сменилась — цифры на миг «наливаются»: становятся плотнее и возвращаются к тонким.
     val pour = remember { Animatable(0f) }
-    val reducePour = LocalReduceMotion.current
-    HighFrameRate(pour.isRunning)
+    var previousNumber by remember { mutableStateOf<String?>(null) }
+    val reducePour = LocalReduceMotion.current || !animateChanges
+    HighFrameRate(!reducePour && pour.isRunning)
     LaunchedEffect(number, empty, reducePour) {
-        if (empty || reducePour) {
+        val changed = previousNumber != number
+        previousNumber = number
+        if (empty || reducePour || !changed) {
             pour.snapTo(0f)
             return@LaunchedEffect
         }
@@ -536,7 +541,7 @@ private fun FitSize(text: AnnotatedString, style: TextStyle, maxSp: Float, minSp
  * и код валюты; выражение «1 200 + 300 =» — мелко под суммой. При вводе в рублях — «Сколько у вас».
  */
 @Composable
-private fun PriceField(state: MainUiState) {
+private fun PriceField(state: MainUiState, animateChanges: Boolean) {
     RecompositionProbe("PriceField")
     val colors = AppTheme.colors
     val type = AppTheme.type
@@ -566,7 +571,7 @@ private fun PriceField(state: MainUiState) {
         }
         Row(Modifier.align(Alignment.End).tripSharedBounds(TRIP_VALUE), verticalAlignment = Alignment.CenterVertically) {
             TypingText(value, style = type.number.copy(fontSize = size, lineHeight = size * 1.2f),
-                color = colors.ink, fractionColor = colors.muted, empty = state.expression.isEmpty)
+                color = colors.ink, fractionColor = colors.muted, empty = state.expression.isEmpty, animateChanges = animateChanges)
             Spacer(Modifier.width(6.dp))
             Text(currency.code, style = type.bodyStrong.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), color = colors.muted, maxLines = 1)
         }
@@ -594,6 +599,7 @@ private fun PayList(
     state: MainUiState,
     cards: List<BankCard>,
     scroll: ScrollState,
+    animateChanges: Boolean,
     onSelect: (String) -> Unit,
     onEdit: (BankCard) -> Unit,
     onReorder: (List<String>) -> Unit,
@@ -605,8 +611,8 @@ private fun PayList(
     // Самая выгодная сменилась (другая валюта, новый чек) — короткое нарастание и щелчок. При открытии — тихо.
     val bestId = best?.card?.id
     var seenBest by remember { mutableStateOf(bestId) }
-    LaunchedEffect(bestId) {
-        if (bestId != null && seenBest != null && bestId != seenBest) haptics.play(Haptic.BEST)
+    LaunchedEffect(bestId, animateChanges) {
+        if (animateChanges && bestId != null && seenBest != null && bestId != seenBest) haptics.play(Haptic.BEST)
         seenBest = bestId
     }
     val ids = remember(cards) { cards.map { it.id } }
@@ -639,6 +645,7 @@ private fun PayList(
                 best = best,
                 selected = selected,
                 dragged = drag.dragged == id,
+                animateChanges = animateChanges,
                 entranceIndex = displayed.take(ordinal).count { it != primary },
                 modifier = Modifier.graphicsLayer { translationY = drag.translationOf(id) },
                 actions = actions,
@@ -668,6 +675,7 @@ private fun PayRow(
     best: CardQuote?,
     selected: Boolean,
     dragged: Boolean,
+    animateChanges: Boolean,
     entranceIndex: Int,
     modifier: Modifier,
     actions: List<CustomAccessibilityAction>,
@@ -703,7 +711,7 @@ private fun PayRow(
                 ?.takeIf { !isBest && it.signum() > 0 }
             sub = when {
                 isBest -> stringResource(R.string.pay_best_most)
-                less != null -> stringResource(R.string.pay_less, Numbers.saving(less, digits) + " " + wallet.spend.code)
+                less != null -> stringResource(R.string.pay_less, Numbers.money(less, digits) + " " + wallet.spend.code)
                 else -> ""
             }
             right = (if (approx) "≈ " else "") + big(spend, state.settings.rounding, wallet.spend) + " " + wallet.spend.code
@@ -716,7 +724,7 @@ private fun PayRow(
             }?.takeIf { !isBest && it.signum() > 0 }
             sub = when {
                 isBest -> stringResource(R.string.pay_best)
-                dearer != null -> stringResource(R.string.pay_dearer, Numbers.saving(dearer, digits) + " " + wallet.home.mark)
+                dearer != null -> stringResource(R.string.pay_dearer, Numbers.money(dearer, digits) + " " + wallet.home.mark)
                 else -> ""
             }
             right = (if (approx) "≈ " else "") + big(amount.multiply(q.homePerUnit, MC), state.settings.rounding, wallet.home) + " " + wallet.home.mark
@@ -737,7 +745,7 @@ private fun PayRow(
         }
     }
     val shape = RoundedCornerShape(16.dp)
-    val reduce = LocalReduceMotion.current
+    val reduce = LocalReduceMotion.current || !animateChanges
     val grabTint = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.accent.copy(alpha = 0.07f)
     val grab by animateFloatAsState(if (dragged) 1f else 0f,
         if (reduce) snap() else tween(if (dragged) 120 else 180), label = "paymentGrab")
@@ -779,7 +787,7 @@ private fun PayRow(
                 }
                 .paymentRowShadow(enabled = !colors.isDark, opacity = { shadowAlpha.value })
                 .clip(shape)
-                .background(bg)
+                .drawBehind { drawRect(bg) }
                 .surfaceOutline(shape)
                 .drawWithContent {
                     val amount = grab
@@ -820,7 +828,7 @@ private fun PayRow(
             // Связь строки с крупным итогом: у выбранного способа (по нему итог сверху) — галочка и сумма плотным цветом
             // (синим, у самого выгодного — зелёным); у остальных — сумма серая, обычным начертанием.
             val mark = if (isBest) colors.good else colors.accent
-            SelectedMark(mark, lift)
+            SelectedMark(mark, progress = { lift })
             Spacer(Modifier.width(6.dp))
             Column(horizontalAlignment = Alignment.End) {
                 // Длинная сумма (донги, рупии) — мельче, чтобы не прилипать к краю.
@@ -843,11 +851,12 @@ private fun PayRow(
 
 /** Галочка выбранного способа: кружок цвета суммы с белой «✓». */
 @Composable
-private fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: Float) {
+private fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: () -> Float) {
     Canvas(Modifier.size(18.dp).graphicsLayer {
-        scaleX = progress
-        scaleY = progress
-        alpha = progress.coerceIn(0f, 1f)
+        val value = progress()
+        scaleX = value
+        scaleY = value
+        alpha = value.coerceIn(0f, 1f)
     }) {
         drawCircle(color)
         val w = size.width

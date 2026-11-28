@@ -1,6 +1,7 @@
 package app.dirhamrub.ui.main
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -10,6 +11,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,14 +25,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.dirhamrub.ui.theme.Haptic
 import app.dirhamrub.ui.theme.rememberHaptics
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
 internal class PaymentDrag(private val initial: List<String>) {
     private val bounds = mutableStateMapOf<String, Rect>()
     private var slots = emptyList<Float>()
     private var centerY by mutableFloatStateOf(0f)
-    private var pointerY = 0f
-    var viewport = Rect.Zero
+    private var pointerY by mutableFloatStateOf(0f)
+    var viewport by mutableStateOf(Rect.Zero)
     var dragged by mutableStateOf<String?>(null)
         private set
     var order by mutableStateOf(initial)
@@ -84,6 +87,36 @@ internal fun List<String>.moved(from: Int, to: Int): List<String> = toMutableLis
 internal fun frameScrollDistance(previous: Long, now: Long, pixelsPerSecond: Float): Float =
     ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.032f) * pixelsPerSecond
 
+internal suspend fun autoScrollDrag(
+    scroll: ScrollableState,
+    pixelsPerSecond: Float,
+    edgeFraction: () -> Float,
+    onScroll: (Float) -> Unit,
+) {
+    fun scrollFraction(): Float {
+        val fraction = edgeFraction()
+        return when {
+            fraction < 0f && scroll.canScrollBackward -> fraction
+            fraction > 0f && scroll.canScrollForward -> fraction
+            else -> 0f
+        }
+    }
+
+    snapshotFlow { scrollFraction() != 0f }.collectLatest { atScrollableEdge ->
+        if (!atScrollableEdge) return@collectLatest
+        var previous = withFrameNanos { it }
+        while (scrollFraction() != 0f) {
+            val now = withFrameNanos { it }
+            val delta = frameScrollDistance(previous, now, pixelsPerSecond) * scrollFraction()
+            previous = now
+            if (delta != 0f) {
+                val consumed = scroll.dispatchRawDelta(delta)
+                if (consumed != 0f) onScroll(consumed)
+            }
+        }
+    }
+}
+
 /** The list owns the gesture and scrolls the common viewport while a card is held near an edge. */
 @Composable
 internal fun Modifier.paymentDragGesture(
@@ -98,17 +131,10 @@ internal fun Modifier.paymentDragGesture(
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
-    LaunchedEffect(drag, drag.dragged, edge, speed) {
-        if (drag.dragged == null) return@LaunchedEffect
-        var previous = withFrameNanos { it }
-        while (drag.dragged != null) {
-            withFrameNanos { now ->
-                val step = frameScrollDistance(previous, now, speed)
-                previous = now
-                val delta = drag.edgeScroll(edge, step)
-                if (delta != 0f) drag.dragBy(scroll.dispatchRawDelta(delta))
-            }
-        }
+    LaunchedEffect(drag, scroll, edge, speed) {
+        autoScrollDrag(scroll, speed, edgeFraction = {
+            if (drag.dragged == null) 0f else drag.edgeScroll(edge, 1f)
+        }, onScroll = drag::dragBy)
     }
     return this.onGloballyPositioned {
         val full = it.boundsInWindow(clipBounds = false)

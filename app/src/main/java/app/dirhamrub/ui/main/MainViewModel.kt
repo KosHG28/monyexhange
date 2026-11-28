@@ -147,8 +147,9 @@ data class MainUiState(
 
     val totals: Totals by lazy {
         val v = expression.value
-        val hp = homePerUnit
-        val cp = cardPerUnit
+        val card = selectedQuote
+        val hp = card?.homePerUnit ?: quote.official
+        val cp = card?.cardPerUnit?.takeIf { it.signum() > 0 }
         val spend = when (active) {
             Line.SPEND -> v
             Line.HOME -> hp?.let { divideOrZero(v, it) } ?: BigDecimal.ZERO
@@ -531,7 +532,7 @@ class MainViewModel(
                 // затереть свежую сохранённую копию до окончания её фонового разбора.
                 localGuideJob?.join()
                 val have = _state.value.guides
-                if (fetched != null && (have == null || fetched.second.version.isAfter(have.version))) {
+                if (fetched != null && (have == null || have.newer(fetched.second) === fetched.second)) {
                     repository.saveGuide(fetched.first)
                     _state.update { it.withLoadedGuides(fetched.second) }
                 }

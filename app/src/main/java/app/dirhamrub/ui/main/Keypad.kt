@@ -61,6 +61,7 @@ import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.Haptic
 import app.dirhamrub.ui.theme.rememberHaptics
 import app.dirhamrub.ui.theme.LocalReduceMotion
+import app.dirhamrub.ui.theme.HighFrameRate
 
 /** Высота клавиш: на коротких экранах ниже, чтобы сумма и подсказки не уходили под прокрутку. */
 @Composable
@@ -92,10 +93,12 @@ fun Keypad(
     onCameraPlaced: (Offset) -> Unit = {},
     showTripleZero: Boolean = false,
     showDoubleZero: Boolean = false,
+    keyHeightLimit: Dp? = null,
 ) {
     RecompositionProbe("Keypad")
     val colors = AppTheme.colors
-    val h = keyHeight()
+    val standardHeight = keyHeight()
+    val h = keyHeightLimit?.let { minOf(standardHeight, it) } ?: standardHeight
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val w = (maxWidth - KEY_GAP * 3) / 4
         val tall = h * 2 + KEY_GAP
@@ -175,6 +178,7 @@ private fun KeyBase(
     val press = remember { Animatable(1f) }
     val round = remember { Animatable(0f) }
     val reduceMotion = LocalReduceMotion.current
+    HighFrameRate(!reduceMotion && (press.isRunning || round.isRunning))
     LaunchedEffect(source, reduceMotion) {
         if (reduceMotion) {
             press.snapTo(1f)

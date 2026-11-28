@@ -39,7 +39,7 @@ class ReceiptScanTest {
 
     @Test
     fun `суммы с валютой до и после числа`() {
-        val found = ReceiptScanner.amounts(listOf("Оплата AED 167.00", "-304,76 ¥", "Карта *1234", "15:42"))
+        val found = ReceiptScanner.amounts(listOf("Оплата AED 167.00", "-304,76 CN¥", "Карта *1234", "15:42"))
         assertEquals(listOf(Currency.AED, Currency.CNY), found.map { it.currency })
         assertAmount("167.00", found[0].amount)
         assertAmount("304.76", found[1].amount)

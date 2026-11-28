@@ -26,7 +26,8 @@ object ReceiptScanner {
      */
     private val MARKERS: List<Pair<Currency, String>> = listOf(
         Currency.RUB to "₽|RUB|RUR|(?iu:руб\\p{L}*|р\\.|р(?!\\p{L})|py6\\p{L}*|pyб\\p{L}*)|P(?!\\p{L})|Р(?!\\p{L})",
-        Currency.CNY to "¥|CNY|RMB|元|(?iu:юан\\p{L}*)",
+        Currency.CNY to "CN[¥￥]|CNY|RMB|元|(?iu:юан\\p{L}*)",
+        Currency.JPY to "JP[¥￥]|JPY|円|(?iu:иен\\p{L}*|йен\\p{L}*)",
         Currency.KZT to "₸|KZT|(?iu:тенге|тг(?!\\p{L}))|T(?!\\p{L})",
         Currency.AED to "AED|DHS?(?!\\p{L})|(?iu:дирхам\\p{L}*)",
         Currency.USD to "\\$|USD|(?iu:долл\\p{L}*)",
@@ -39,7 +40,7 @@ object ReceiptScanner {
         Currency.BYN to "BYN|Br(?!\\p{L})",
         Currency.UZS to "UZS|(?iu:сум(?!\\p{L}))",
         Currency.KGS to "KGS|(?iu:сом(?!\\p{L}))",
-    ) + Currency.entries.filter { it.ordinal >= Currency.KGS.ordinal + 1 }.map { c ->
+    ) + Currency.entries.filter { it.ordinal >= Currency.KGS.ordinal + 1 && it != Currency.JPY }.map { c ->
         // Остальные валюты — по коду и по знаку, если он не совпадает с кодом («IDR», «Rp», «₹»).
         // Одиночные буквы («R», «P») не берём: их легко принять за часть текста.
         val sign = c.symbol.takeIf { it != c.code && (it.length > 1 || !it[0].isLetter()) }
@@ -58,9 +59,18 @@ object ReceiptScanner {
     )
 
     /** Все суммы с распознанной валютой — в порядке появления. */
-    fun amounts(lines: List<String>): List<Money> = lines
-        .filterNot { SKIP.containsMatchIn(it) }
-        .flatMap { line -> NUMBER.findAll(line).mapNotNull { m -> money(line, m) }.toList() }
+    fun amounts(lines: List<String>): List<Money> = lines.flatMap(::lineAmounts)
+
+    internal fun yenWithoutCurrency(line: String): List<BigDecimal> =
+        lineAmounts(bareYen.replace(line, " JPY ")).filter { it.currency == Currency.JPY }.map { it.amount }
+            .filter { possible -> lineAmounts(line).none { it.currency == Currency.JPY && it.amount.compareTo(possible) == 0 } }
+
+    private val bareYen = Regex("(?<![A-Za-z])[¥￥](?![A-Za-z])")
+
+    private fun lineAmounts(line: String): List<Money> {
+        if (SKIP.containsMatchIn(line)) return emptyList()
+        return NUMBER.findAll(line).mapNotNull { money(line, it) }.toList()
+    }
 
     /**
      * Догадка по суммам: нужна сумма в валюте карты [card] и сумма в другой валюте.
@@ -69,7 +79,7 @@ object ReceiptScanner {
      * (итог с комиссией больше суммы без неё).
      */
     fun guess(lines: List<String>, card: Currency, spend: Currency, home: Currency): ScannedReceipt? {
-        val found = amounts(lines)
+        val found = amounts(lines.map { bareYen.replace(it, " CNY ") })
         val byCurrency = found.groupBy { it.currency }.mapValues { (_, list) -> list.maxOf { it.amount } }
         val onCard = byCurrency[card] ?: return null
         val others = found.map { it.currency }.distinct().filter { it != card }

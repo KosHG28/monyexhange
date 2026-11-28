@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.dirhamrub.domain.wallet.Currency
@@ -151,6 +150,9 @@ internal fun Modifier.banknoteSurface(
     val gloss = Brush.linearGradient(
         listOf(Color.White.copy(alpha = 0.20f), Color.Transparent, Color.Black.copy(alpha = 0.10f)),
     )
+    val shineHalfHeight = size.height * 0.24f
+    val foilShine = MovingShader.linear(Offset(0f, shineHalfHeight.coerceAtLeast(1f)),
+        listOf(Color.Transparent, Color.White.copy(alpha = 0.41f), Color.Transparent))
     onDrawBehind {
         drawRect(backdrop)
         if (!miniature && !theme.isPolymer) drawCardGrain(0.03f)
@@ -162,16 +164,11 @@ internal fun Modifier.banknoteSurface(
         val shineY = size.height * (0.5f + angle.y * 0.35f)
         val shine = Offset(foilX + foilWidth / 2f, shineY)
         clipRect(foilX, foilTop, foilX + foilWidth, foilTop + foilHeight) {
-            rotate(35f + angle.x * 20f, pivot = shine) {
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.23f + abs(angle.x) * 0.18f), Color.Transparent),
-                        startY = shineY - size.height * 0.24f, endY = shineY + size.height * 0.24f,
-                    ),
-                    Offset(foilX - size.height, shineY - size.height * 0.24f),
-                    Size(size.height * 2f + foilWidth, size.height * 0.48f),
-                )
-            }
+            drawRect(
+                foilShine.at(shine, rotation = 35f + angle.x * 20f),
+                foilOrigin, foilSize,
+                alpha = (0.23f + abs(angle.x) * 0.18f) / 0.41f,
+            )
         }
         if (theme.isPolymer) {
             val window = Size(foilWidth * 0.72f, size.height * 0.26f)

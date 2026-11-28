@@ -172,4 +172,21 @@ class RateEngineTest {
         val q = RateEngine.quote(yuan, Currency.AED, Currency.RUB, official)!!
         assertEquals("8${NBSP}507,31", Numbers.money(BigDecimal("379").multiply(q.homePerUnit, MC)))
     }
+
+    @Test fun oldPurchaseUsesRatesOfItsOwnDateOnly() {
+        val newer = official.copy(date = day.plusDays(30), rubPerUnit = official.rubPerUnit + (Currency.AED to bd("40")))
+        val expected = RateEngine.markup(yuan, official)
+        assertNull(RateEngine.markup(yuan, newer))
+        assertEquals(expected, RateEngine.markup(yuan, newer, mapOf(day to official)))
+        val estimate = RateEngine.quote(yuan, Currency.THB, Currency.RUB, newer)!!
+        val dated = RateEngine.quote(yuan, Currency.THB, Currency.RUB, newer, history = mapOf(day to official))!!
+        assertEquals(0, estimate.cardPerUnit.compareTo(newer.cross(Currency.THB, Currency.CNY)!!))
+        assertEquals(RateBasis.ESTIMATE, dated.basis)
+    }
+
+    @Test fun alternateCountryNamesMatchTheFullPhrase() {
+        assertEquals("KR", CurrencySearch.countries("Республика Корея").firstOrNull()?.iso)
+        assertEquals("US", CurrencySearch.countries("Соединённые Штаты").firstOrNull()?.iso)
+        assertEquals("TH", CurrencySearch.countries("Пхукет").firstOrNull()?.iso)
+    }
 }

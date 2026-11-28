@@ -7,11 +7,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -27,7 +27,7 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
 internal data class BankReview(
-    val uri: Uri,
+    val uri: Uri?,
     val reading: ScreenshotReading,
     val candidates: List<BankImportCandidate>,
     val cardCurrency: Currency,
@@ -47,6 +47,33 @@ internal data class StagedReceiptImage(val uri: Uri, val receipt: ScannedReceipt
     }
 }
 
+internal val stagedShotsSaver = mapSaver<MutableMap<String, StagedReceiptImage>>(
+    save = { shots ->
+        shots.mapValues { (_, image) ->
+            val dates = listOf(image.uri.toString(), image.currency.code, image.date.toString())
+            ArrayList(dates + when (val r = image.receipt) {
+                is ScannedReceipt.Purchase -> listOf("buy", r.spend.code, r.paid.toPlainString(), r.price.toPlainString())
+                is ScannedReceipt.Transfer -> listOf("topup", r.sentCurrency.code, r.sent.toPlainString(), r.got.toPlainString())
+            })
+        }
+    },
+    restore = { saved ->
+        saved.mapNotNull { (kind, data) ->
+            val row = data as? List<*> ?: return@mapNotNull null
+            if (row.size != 7) return@mapNotNull null
+            val uri = row[0] as? String ?: return@mapNotNull null
+            val currency = (row[1] as? String)?.let(Currency::byCode) ?: return@mapNotNull null
+            val date = runCatching { LocalDate.parse(row[2] as? String) }.getOrNull() ?: return@mapNotNull null
+            val counterpart = (row[4] as? String)?.let(Currency::byCode) ?: return@mapNotNull null
+            val first = (row[5] as? String)?.toBigDecimalOrNull() ?: return@mapNotNull null
+            val second = (row[6] as? String)?.toBigDecimalOrNull() ?: return@mapNotNull null
+            val receipt = if (row[3] == "buy") ScannedReceipt.Purchase(counterpart, first, second)
+            else ScannedReceipt.Transfer(first, counterpart, second)
+            kind to StagedReceiptImage(Uri.parse(uri), receipt, currency, date)
+        }.toMap().toMutableMap()
+    },
+)
+
 @Composable
 internal fun BankReviewDialog(
     review: BankReview,
@@ -60,15 +87,19 @@ internal fun BankReviewDialog(
     val candidate = review.candidates[index]
     var operation by remember(candidate) { mutableStateOf(candidate.operation) }
     val options = remember(review.cardCurrency) { Currency.entries.filter { it != review.cardCurrency } }
+    val needsYenChoice = candidate.ambiguousYen != null
     var currency by remember(candidate) { mutableStateOf(candidate.counterpart?.currency ?: options.first()) }
-    var counterpart by remember(candidate) { mutableStateOf(candidate.counterpart?.amount?.let(Numbers::exactInput).orEmpty()) }
+    var yenConfirmed by remember(candidate) { mutableStateOf(!needsYenChoice) }
+    var counterpart by remember(candidate) {
+        mutableStateOf((candidate.counterpart?.amount ?: candidate.ambiguousYen)?.let(Numbers::exactInput).orEmpty())
+    }
     var onCard by remember(candidate) { mutableStateOf(candidate.onCard?.amount?.let(Numbers::exactInput).orEmpty()) }
-    var dateText by remember(candidate) { mutableStateOf((candidate.date ?: LocalDate.now()).toString()) }
+    var dateText by remember(candidate) { mutableStateOf(candidate.date?.toString().orEmpty()) }
     val paid = Numbers.parse(counterpart)?.takeIf { it.signum() > 0 }
     val received = Numbers.parse(onCard)?.takeIf { it.signum() > 0 }
     val date = remember(dateText) { runCatching { LocalDate.parse(dateText.trim()) }.getOrNull() }
     val accepted = (operation == BankOperation.TRANSFER || operation == BankOperation.PURCHASE && allowPurchase) && !candidate.operation.blocked &&
-        paid != null && received != null && date != null
+        paid != null && received != null && date != null && yenConfirmed
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.scan_review_title)) },
@@ -97,14 +128,30 @@ internal fun BankReviewDialog(
                     val b = stringResource(if (transfer) R.string.receipt_got else R.string.receipt_paid)
                     val currencyLabel = stringResource(R.string.editor_pick_currency)
                     AmountField(a, counterpart, { counterpart = it }, a, selectable = true, trailing = {
-                        CurrencyDropdown(currency, (listOf(currency) + Currency.FREQUENT).distinct().filter { it in options },
-                            { currency = it }, currencyLabel, options)
+                        if (yenConfirmed) {
+                            CurrencyDropdown(currency, (listOf(currency) + Currency.FREQUENT).distinct().filter { it in options },
+                                { currency = it }, currencyLabel, options)
+                        } else Text("¥", color = colors.muted)
                     })
+                    if (needsYenChoice) {
+                        Text(stringResource(R.string.scan_choose_yen), color = colors.muted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(Currency.JPY, Currency.CNY).filter { it in options }.forEach { option ->
+                                FilterChip(yenConfirmed && currency == option, { currency = option; yenConfirmed = true },
+                                    { Text(option.code) })
+                            }
+                        }
+                    }
                     AmountField(b, onCard, { onCard = it }, b, trailing = { FieldSuffix(review.cardCurrency.code) })
                     if (paid != null && received != null) {
                         ReceiptTypo(paid, received, rates?.cross(review.cardCurrency, currency))
                     }
                     if (candidate.verifiedTotal) Text(stringResource(R.string.scan_fee_included), color = colors.muted)
+                    if (candidate.date == null && dateText.isEmpty()) {
+                        TextButton(onClick = { dateText = LocalDate.now().toString() }) {
+                            Text(stringResource(R.string.scan_date_today))
+                        }
+                    }
                     OutlinedTextField(dateText, { dateText = it.take(10) }, label = { Text(stringResource(R.string.scan_date)) },
                         singleLine = true, isError = date == null, modifier = Modifier.fillMaxWidth())
                 }
@@ -131,11 +178,10 @@ internal fun BankReviewDialog(
 
 @Composable
 private fun ScreenshotFragment(review: BankReview, range: IntRange) {
-    val context = LocalContext.current.applicationContext
     val bitmap by key(review) {
         produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, review) {
             value = withContext(Dispatchers.IO) {
-                runCatching { ReceiptImages.decode(context, review.uri, 760)?.asImageBitmap() }.getOrNull()
+                review.uri?.path?.let { path -> runCatching { ReceiptImages.decode(java.io.File(path), 760)?.asImageBitmap() }.getOrNull() }
             }
         }
     }

@@ -40,7 +40,10 @@ object CurrencySearch {
     }
 
     private val countryTerms by lazy {
-        Countries.all.sortedBy { it.nameRu }.map { CountryTerms(it, normalize(it.nameRu), words(it.nameRu), words(it.alias)) }
+        Countries.all.sortedBy { it.nameRu }.map { country ->
+            val phrases = normalize(country.alias).split(',').map(String::trim).filter(String::isNotEmpty)
+            CountryTerms(country, normalize(country.nameRu), words(country.nameRu), words(country.alias) + phrases)
+        }
     }
 
     /** Страны, подходящие под запрос; пустой запрос — ничего. Сначала совпадение по названию страны. */

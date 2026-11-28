@@ -38,6 +38,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.io.IOException
 import java.math.BigDecimal
@@ -78,6 +80,7 @@ data class StoredState(
     /** Курсы UnionPay — для карт UnionPay и справочного курса валют без ЦБ. */
     val unionPay: UnionPayRates?,
     val previousUnionPay: UnionPayRates?,
+    val unionPayWeekAgo: UnionPayRates?,
     /** Когда курсы UnionPay скачаны (мс), 0 — никогда или со старым справочником валют. */
     val unionPayFetchedAt: Long,
     /** Откуда в последний раз пришли курсы ЦБ: «cbr.ru» или зеркало. */
@@ -90,7 +93,10 @@ data class StoredState(
     val settings: AppSettings,
 )
 
-internal data class StoredWidget(val wallet: Wallet, val official: OfficialRates?, val unionPay: UnionPayRates?)
+internal data class StoredWidget(
+    val wallet: Wallet, val official: OfficialRates?, val unionPay: UnionPayRates?,
+    val history: Map<LocalDate, OfficialRates>,
+)
 
 private fun DataStore<Preferences>.widgetPreferences() = data.retryWhen { error, attempt ->
     if (error !is IOException) return@retryWhen false
@@ -114,18 +120,20 @@ class WalletRepository(
     /** Only committed preferences that affect a widget render. */
     internal val widgetUpdates = combine(
         store.widgetPreferences().map { it[WALLET] to it[SET_PRO] }.distinctUntilChanged(),
-        ratesStore.widgetPreferences().map { it[OFFICIAL] }.distinctUntilChanged(),
+        ratesStore.widgetPreferences().map { it[OFFICIAL] to it[RATES_HISTORY] }.distinctUntilChanged(),
         unionPayStore.widgetPreferences().map { it[UNIONPAY] }.distinctUntilChanged(),
     ) { _, _, _ -> Unit }
 
     internal suspend fun loadWidget(): StoredWidget? = withContext(decodeDispatcher) {
         val preferences = store.data.first()
         if (preferences[SET_PRO] != true) return@withContext null
-        val official = ratesStore.data.first()[OFFICIAL] ?: preferences[OFFICIAL]
+        val rates = ratesStore.data.first()
+        val official = rates[OFFICIAL] ?: preferences[OFFICIAL]
         StoredWidget(
             WalletCodec.decode(preferences[WALLET]) ?: legacyWallet(preferences) ?: Wallet(),
             WalletCodec.decodeRates(official),
             WalletCodec.decodeUnionPay(unionPayStore.data.first()[UNIONPAY]),
+            WalletCodec.decodeHistory(rates[RATES_HISTORY]),
         )
     }
 
@@ -135,24 +143,31 @@ class WalletRepository(
     }
 
     suspend fun load(): StoredState = withContext(decodeDispatcher) {
-        val p = store.data
-            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-            .first()
-        // Курсы ЦБ до 1.20 лежали вместе с кошельком: при первом запуске переносим их в свой файл.
-        if (RATE_KEYS.any { it in p }) migrateRates(p)
-        val r = ratesStore.data
-            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-            .first()
-        val u = unionPayStore.data
-            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
-            .first()
+        suspend fun DataStore<Preferences>.read() = data
+            .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }.first()
+        val (p, r, u) = coroutineScope {
+            val settings = async { store.read() }
+            val rates = async { ratesStore.read() }
+            val unionPay = async { unionPayStore.read() }
+            val preferences = settings.await()
+            val beforeMigration = rates.await()
+            val official = if (RATE_KEYS.any { it in preferences }) {
+                migrateRates(preferences)
+                ratesStore.read()
+            } else beforeMigration
+            Triple(preferences, official, unionPay.await())
+        }
+        val officialTable = WalletCodec.readTable(r[OFFICIAL])
+        val weekTable = WalletCodec.readTable(r[OFFICIAL_WEEK])
+        val historyTable = WalletCodec.readTable(r[RATES_HISTORY])
+        val unionPayTable = WalletCodec.readTable(u[UNIONPAY])
         StoredState(
             wallet = WalletCodec.decode(p[WALLET]) ?: legacyWallet(p) ?: Wallet(),
             // Курсы, сохранённые со старым справочником валют, неполные (в 1.10 — только 14 валют):
             // показываем их, пока не скачаны свежие, но срок годности не учитываем — скачиваем сразу.
-            official = WalletCodec.decodeRates(r[OFFICIAL]),
-            officialFetchedAt = if (WalletCodec.isCurrentTable(r[OFFICIAL])) r[OFFICIAL_AT] ?: 0L else 0L,
-            officialWeekAgo = r[OFFICIAL_WEEK]?.takeIf(WalletCodec::isCurrentTable)?.let(WalletCodec::decodeRates),
+            official = WalletCodec.ratesFrom(officialTable),
+            officialFetchedAt = if (WalletCodec.currentTable(officialTable)) r[OFFICIAL_AT] ?: 0L else 0L,
+            officialWeekAgo = WalletCodec.ratesFrom(weekTable.takeIf(WalletCodec::currentTable)),
             active = when (p[ACTIVE]) {
                 "RUB", "HOME" -> Line.HOME
                 "CARD" -> Line.CARD
@@ -169,12 +184,13 @@ class WalletRepository(
             countryHandled = p[COUNTRY_HANDLED],
             onboardingDone = p[ONBOARDING_DONE] ?: false,
             cameraEmbedded = p[CAMERA_EMBEDDED] ?: true,
-            ratesHistory = r[RATES_HISTORY]?.takeIf(WalletCodec::isCurrentTable)?.let(WalletCodec::decodeHistory).orEmpty(),
+            ratesHistory = WalletCodec.historyFrom(historyTable.takeIf(WalletCodec::currentTable)),
             cameraUsed = p[CAMERA_USED] ?: false,
             tileOffered = p[TILE_OFFERED] ?: false,
-            unionPay = WalletCodec.decodeUnionPay(u[UNIONPAY]),
+            unionPay = WalletCodec.unionPayFrom(unionPayTable),
             previousUnionPay = WalletCodec.decodeUnionPay(u[UNIONPAY_PREVIOUS]),
-            unionPayFetchedAt = if (WalletCodec.isCurrentTable(u[UNIONPAY])) u[UNIONPAY_AT] ?: 0L else 0L,
+            unionPayWeekAgo = WalletCodec.unionPayFrom(WalletCodec.readTable(u[UNIONPAY_WEEK]).takeIf(WalletCodec::currentTable)),
+            unionPayFetchedAt = if (WalletCodec.currentTable(unionPayTable)) u[UNIONPAY_AT] ?: 0L else 0L,
             officialSource = r[OFFICIAL_SOURCE],
             guideText = r[GUIDE],
             selectionAuto = p[SELECTION_AUTO] == true,
@@ -220,6 +236,11 @@ class WalletRepository(
         }
     }
 
+    suspend fun saveUnionPayWeekAgo(rates: UnionPayRates) {
+        val encoded = withContext(decodeDispatcher) { WalletCodec.encodeUnionPay(rates) }
+        unionPayStore.edit { it[UNIONPAY_WEEK] = encoded }
+    }
+
     suspend fun saveOfficialWeekAgo(rates: OfficialRates) {
         val encoded = withContext(decodeDispatcher) { WalletCodec.encodeRates(rates) }
         ratesStore.edit { p -> p[OFFICIAL_WEEK] = encoded }
@@ -260,10 +281,6 @@ class WalletRepository(
         store.edit { p -> p[CAMERA_EMBEDDED] = value }
     }
 
-    suspend fun saveOnboardingDone(done: Boolean = true) {
-        store.edit { p -> p[ONBOARDING_DONE] = done }
-    }
-
     suspend fun saveCountryHandled(iso: String) {
         store.edit { p -> p[COUNTRY_HANDLED] = iso }
     }
@@ -291,10 +308,13 @@ class WalletRepository(
     /** Всё сразу — когда приложение уходит с экрана. */
     suspend fun saveSession(wallet: Wallet, active: Line, expression: Expression,
         snapshot: InputSnapshot? = null, pending: InputSnapshot? = null,
+        onboardingDone: Boolean? = null, selectionAuto: Boolean? = null,
     ) = writes.withLock {
         val encoded = encodeWallet(wallet)
         store.edit { p ->
             p[WALLET] = encoded
+            onboardingDone?.let { p[ONBOARDING_DONE] = it }
+            selectionAuto?.let { p[SELECTION_AUTO] = it }
             p[ACTIVE] = active.name
             p[EXPRESSION] = expression.serialize()
             p[EXPRESSION_FRESH] = expression.fresh
@@ -454,6 +474,7 @@ class WalletRepository(
         val SELECTION_AUTO = booleanPreferencesKey("selection_auto")
         val UNIONPAY = stringPreferencesKey("unionpay_rates")
         val UNIONPAY_PREVIOUS = stringPreferencesKey("unionpay_previous_rates")
+        val UNIONPAY_WEEK = stringPreferencesKey("unionpay_week")
         val UNIONPAY_AT = longPreferencesKey("unionpay_fetched_at")
     }
 }

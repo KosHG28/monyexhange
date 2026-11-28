@@ -143,7 +143,17 @@ fun ProScreen(
                     FeatureDivider()
                     FeatureRow(stringResource(R.string.pro_f_tile), stringResource(R.string.pro_f_tile_sub),
                         shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-                        onClick = if (pro) ({ if (!ProFeatures.requestCameraTile(context)) help = ProHelp.TILE }) else null,
+                        onClick = if (pro) ({
+                            ProFeatures.requestCameraTile(context) { result ->
+                                when (result) {
+                                    ProFeatures.TileResult.MANUAL -> help = ProHelp.TILE
+                                    ProFeatures.TileResult.ADDED -> android.widget.Toast.makeText(
+                                        context, R.string.pro_tile_added, android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                    else -> Unit
+                                }
+                            }
+                        }) else null,
                     ) { TilePreview() }
                 }
                 Spacer(Modifier.height(12.dp))

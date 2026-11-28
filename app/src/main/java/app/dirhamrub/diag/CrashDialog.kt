@@ -12,6 +12,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,11 +33,13 @@ import app.dirhamrub.ui.theme.AppTheme
 @Composable
 fun CrashReportDialog() {
     val context = LocalContext.current
-    var report by remember { mutableStateOf(CrashLog.read(context)) }
+    var report by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(context) { report = withContext(Dispatchers.IO) { CrashLog.read(context) } }
     val text = report ?: return
-    val close = {
-        CrashLog.clear(context)
+    val close: () -> Unit = {
         report = null
+        scope.launch(Dispatchers.IO) { CrashLog.clear(context) }
     }
     AlertDialog(
         onDismissRequest = close,

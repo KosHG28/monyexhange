@@ -82,7 +82,7 @@ class EmvTest {
         assertNull(visaRu.network)
         assertEquals(Currency.RUB, visaRu.currency)
         assertEquals(CardNetwork.MIR, Emv.info(hex("A0000006581010"), emptyList()).network)
-        assertEquals(CardNetwork.UNIONPAY_FOREIGN, Emv.info(hex("A000000333010101"), listOf(hex("70 04 5F28 02 0417"))).network)
+        assertEquals(CardNetwork.UNIONPAY_FOREIGN, Emv.info(hex("A000000333010101"), listOf(hex("70 05 5F28 02 0417"))).network)
     }
 
     @Test
@@ -92,5 +92,14 @@ class EmvTest {
         assertNull(Emv.bcdNumber(hex("0A43")))
         assertTrue(Emv.ok(hex("6F00 9000")))
         assertEquals(false, Emv.ok(hex("6A82")))
+    }
+
+    @Test fun leavesUnknownIssuerForManualSelection() {
+        for (brand in listOf(EmvBrand.UNIONPAY, EmvBrand.VISA, EmvBrand.MASTERCARD)) {
+            val result = EmvInfo(brand, null, Currency.RUB)
+            org.junit.Assert.assertTrue(result.needsIssuerChoice)
+            assertNull(result.network)
+        }
+        assertEquals(CardNetwork.MIR, EmvInfo(EmvBrand.MIR, null, null).network)
     }
 }

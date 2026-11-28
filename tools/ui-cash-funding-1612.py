@@ -222,3 +222,24 @@ find("✓ Банкомат", selected=True, scroll=True)
 field("Сняли", "10000")
 field("Списали с карты", "2210")
 print("Saved ATM withdrawal stayed separate and survived saving from the empty exchange tab.", flush=True)
+
+
+# Exercise the short-window layout with Android's larger text setting.
+old_font_scale = adb("shell", "settings", "get", "system", "font_scale").strip()
+try:
+    adb("shell", "wm", "size", "720x960")
+    adb("shell", "settings", "put", "system", "font_scale", "1.4")
+    start("main")
+    find("Цена на ценнике", prefix=True)
+    find("7")
+    find("0")
+    capture(out / "calculator-compact-16110.png")
+    scroll_down(nodes())
+    find("7")
+    print("Price and keypad remained visible in a short window with 1.4× text; the body can scroll.", flush=True)
+finally:
+    adb("shell", "wm", "size", "720x1600")
+    if old_font_scale == "null":
+        adb("shell", "settings", "delete", "system", "font_scale")
+    else:
+        adb("shell", "settings", "put", "system", "font_scale", old_font_scale)

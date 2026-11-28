@@ -24,6 +24,9 @@ object WalletCodec {
     fun isCurrentTable(text: String?): Boolean =
         !text.isNullOrBlank() && load(text)?.int(TABLE) == RATES_TABLE
 
+    internal fun readTable(text: String?): Properties? = text?.takeIf(String::isNotBlank)?.let(::load)
+    internal fun currentTable(table: Properties?): Boolean = table?.int(TABLE) == RATES_TABLE
+
     private const val TABLE = "table"
 
     fun encode(wallet: Wallet): String {
@@ -97,9 +100,10 @@ object WalletCodec {
         return store(p)
     }
 
-    fun decodeRates(text: String?): OfficialRates? {
-        if (text.isNullOrBlank()) return null
-        val p = load(text) ?: return null
+    fun decodeRates(text: String?): OfficialRates? = ratesFrom(readTable(text))
+
+    internal fun ratesFrom(table: Properties?): OfficialRates? {
+        val p = table ?: return null
         val date = p.date("date") ?: return null
         fun readRates(prefix: String) = buildMap {
             for (name in p.stringPropertyNames()) {
@@ -195,9 +199,10 @@ object WalletCodec {
         return store(p)
     }
 
-    fun decodeUnionPay(text: String?): UnionPayRates? {
-        if (text.isNullOrBlank()) return null
-        val p = load(text) ?: return null
+    fun decodeUnionPay(text: String?): UnionPayRates? = unionPayFrom(readTable(text))
+
+    internal fun unionPayFrom(table: Properties?): UnionPayRates? {
+        val p = table ?: return null
         val date = p.date("date") ?: return null
         val out = HashMap<Currency, HashMap<Currency, BigDecimal>>()
         for (name in p.stringPropertyNames()) {
@@ -205,7 +210,7 @@ object WalletCodec {
             if (parts.size != 2) continue
             val base = Currency.byCode(parts[0]) ?: continue
             val trans = Currency.byCode(parts[1]) ?: continue
-            val v = p.decimal(name)?.takeIf { it.signum() > 0 } ?: continue
+            val v = p.decimal(name)?.takeIf(UnionPayParser::validRate) ?: continue
             out.getOrPut(base) { HashMap() }[trans] = v
         }
         return if (out.isEmpty()) null else UnionPayRates(date, out)
@@ -222,9 +227,10 @@ object WalletCodec {
         return store(p)
     }
 
-    fun decodeHistory(text: String?): Map<LocalDate, OfficialRates> {
-        if (text.isNullOrEmpty()) return emptyMap()
-        val p = load(text) ?: return emptyMap()
+    fun decodeHistory(text: String?): Map<LocalDate, OfficialRates> = historyFrom(readTable(text))
+
+    internal fun historyFrom(table: Properties?): Map<LocalDate, OfficialRates> {
+        val p = table ?: return emptyMap()
         val dates = HashMap<String, LocalDate>()
         val groups = HashMap<String, MutableMap<Currency, BigDecimal>>()
         for (name in p.stringPropertyNames()) {

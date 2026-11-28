@@ -157,4 +157,11 @@ class NumbersTest {
             }
         }
     }
+
+    @Test fun pastedArabicAndEuropeanAmounts() {
+        assertEquals("1234,56", Numbers.cleanInput("١٬٢٣٤٫٥٦"))
+        assertEquals("1234,56", Numbers.cleanInput("1.234,56"))
+        assertEquals("1234,56", Numbers.cleanInput("1,234.56"))
+        assertEquals(java.math.BigDecimal("123.45"), Numbers.parse("١٢٣٫٤٥"))
+    }
 }

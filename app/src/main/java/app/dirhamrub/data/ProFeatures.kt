@@ -1,5 +1,7 @@
 package app.dirhamrub.data
 
+import android.app.StatusBarManager
+import android.os.Build
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
@@ -36,19 +38,45 @@ object ProFeatures {
      * Включить значок [icon] и выключить остальные (они — «входы» в одно и то же приложение). Значок уже такой —
      * ничего не трогаем: лаунчер не перерисовывает рабочий стол зря.
      */
-    fun applyAppIcon(context: Context, icon: AppIcon) {
+    fun applyAppIcon(context: Context, icon: AppIcon): Boolean = runCatching {
         val pm = context.packageManager
-        for ((variant, name) in ALIASES) {
+        val target = ComponentName(context.packageName, ALIASES.getValue(icon))
+        val changes = ALIASES.mapNotNull { (variant, name) ->
             val component = ComponentName(context.packageName, name)
-            val want = if (variant == icon) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            val now = pm.getComponentEnabledSetting(component)
-            val enabledNow = now == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                (now == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && variant == AppIcon.CLASSIC)
-            val enabledWant = want == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            if (enabledNow != enabledWant) {
-                runCatching { pm.setComponentEnabledSetting(component, want, PackageManager.DONT_KILL_APP) }
+            val current = pm.getComponentEnabledSetting(component)
+            val enabled = current == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                (current == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && variant == AppIcon.CLASSIC)
+            val desired = component == target
+            if (enabled == desired) null else ComponentChange(component, desired, current)
+        }.sortedByDescending { it.enable }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (changes.isNotEmpty()) pm.setComponentEnabledSettings(changes.map {
+                PackageManager.ComponentEnabledSetting(it.component, it.state, PackageManager.DONT_KILL_APP)
+            })
+        } else {
+            val applied = mutableListOf<ComponentChange>()
+            try {
+                for (change in changes) {
+                    pm.setComponentEnabledSetting(change.component, change.state, PackageManager.DONT_KILL_APP)
+                    applied += change
+                }
+            } catch (error: Exception) {
+                var restored = true
+                for (change in applied.asReversed()) {
+                    // Keep the newly enabled alias if an old launcher entry couldn't be restored.
+                    if (change.enable && !restored) continue
+                    restored = runCatching {
+                        pm.setComponentEnabledSetting(change.component, change.previous, PackageManager.DONT_KILL_APP)
+                    }.isSuccess && restored
+                }
+                throw error
             }
         }
+    }.isSuccess
+
+    private data class ComponentChange(val component: ComponentName, val enable: Boolean, val previous: Int) {
+        val state: Int get() = if (enable) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
     }
 
     /** Retire advertised dynamic actions; existing user-pinned intents remain valid. */
@@ -56,17 +84,33 @@ object ProFeatures {
         runCatching { ShortcutManagerCompat.removeDynamicShortcuts(context, listOf("scan", "previous")) }
     }
 
-    fun requestCameraTile(context: Context): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return false
-        val bar = context.getSystemService(android.app.StatusBarManager::class.java) ?: return false
-        return try {
+    enum class TileResult { ADDED, ALREADY_ADDED, CANCELLED, MANUAL }
+
+    fun requestCameraTile(context: Context, onResult: (TileResult) -> Unit) {
+        if (Build.VERSION.SDK_INT < 33) {
+            onResult(TileResult.MANUAL)
+            return
+        }
+        val bar = context.getSystemService(StatusBarManager::class.java)
+        if (bar == null) {
+            onResult(TileResult.MANUAL)
+            return
+        }
+        try {
             bar.requestAddTileService(
                 ComponentName(context, app.dirhamrub.CameraTileService::class.java),
                 context.getString(R.string.tile_camera),
                 android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_camera_white),
                 context.mainExecutor,
-            ) { }
-            true
-        } catch (_: SecurityException) { false } catch (_: IllegalArgumentException) { false }
+            ) { result ->
+                onResult(when (result) {
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> TileResult.ADDED
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> TileResult.ALREADY_ADDED
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> TileResult.CANCELLED
+                    StatusBarManager.TILE_ADD_REQUEST_ERROR_REQUEST_IN_PROGRESS -> TileResult.CANCELLED
+                    else -> TileResult.MANUAL
+                })
+            }
+        } catch (_: RuntimeException) { onResult(TileResult.MANUAL) }
     }
 }

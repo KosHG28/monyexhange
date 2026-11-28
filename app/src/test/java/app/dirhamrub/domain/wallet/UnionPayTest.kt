@@ -139,4 +139,11 @@ class UnionPayTest {
         assertEquals(up, WalletCodec.decodeUnionPay(text))
         assertNull(WalletCodec.decodeUnionPay(null))
     }
+
+    @Test fun rejectsMalformedAndImplausibleRates() {
+        for (rate in listOf("0", "1e100000", "0.000000000000000001", "0.3broken")) {
+            val response = """{"exchangeRateJson":[{"transCur":"AED","baseCur":"CNY","rateData":$rate}],"curDate":"2026-11-06"}"""
+            assertNull(UnionPayParser.parse(response))
+        }
+    }
 }

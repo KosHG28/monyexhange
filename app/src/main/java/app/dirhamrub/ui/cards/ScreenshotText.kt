@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import android.net.Uri
 import app.dirhamrub.data.ReceiptImages
+import app.dirhamrub.data.ReceiptShots
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -12,7 +13,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class ScreenshotReading(val lines: List<String>, val shapes: List<RectF?>) {
+internal data class ScreenshotReading(val lines: List<String>, val shapes: List<RectF?>, val draftUri: Uri? = null) {
     fun bounds(range: IntRange): RectF? {
         val matches = range.mapNotNull(shapes::getOrNull)
         val first = matches.firstOrNull() ?: return null
@@ -29,6 +30,7 @@ internal suspend fun readBankScreenshot(context: Context, uri: Uri): ScreenshotR
         val decoded = withContext(Dispatchers.IO) {
             runCatching { ReceiptImages.decode(context, uri, OCR_MAX_SIDE) }.getOrNull().also { bitmap = it }
         } ?: return null
+        val draftUri = withContext(Dispatchers.IO) { ReceiptShots.stage(context, decoded) }
         val client = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }.getOrNull() ?: return null
         recognizer = client
         submitted = true
@@ -50,6 +52,7 @@ internal suspend fun readBankScreenshot(context: Context, uri: Uri): ScreenshotR
                             b.right.toFloat() / decoded.width, b.bottom.toFloat() / decoded.height,
                         )
                     } },
+                    draftUri,
                 )
             },
         )

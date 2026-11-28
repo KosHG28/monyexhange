@@ -2,6 +2,7 @@ package app.dirhamrub.domain.wallet
 
 import app.dirhamrub.domain.MC
 import java.math.BigDecimal
+import java.time.LocalDate
 
 /** Откуда взят курс карты — чтобы честно подписать его в интерфейсе. */
 enum class RateBasis {
@@ -121,12 +122,13 @@ object RateEngine {
         unionPay: UnionPayRates? = null,
         /** Все карты кошелька: наличные из банкомата считаются по курсу карты, с которой их сняли. */
         cards: List<BankCard> = emptyList(),
+        history: Map<LocalDate, OfficialRates> = emptyMap(),
     ): CardQuote? {
         // Наличными платят только в их валюте: дирхамами в Армении не заплатить — ни курса, ни чека.
         if (!card.canPay(spend)) return null
         val manual = card.manualFor(spend, home)
         val homePerCard = homePerCard(card, home, official, cards)
-        val (cardPerSpend, spendBasis) = cardPerSpend(card, spend, official, unionPay) ?: (null to RateBasis.OFFICIAL)
+        val (cardPerSpend, spendBasis) = cardPerSpend(card, spend, official, unionPay, history) ?: (null to RateBasis.OFFICIAL)
         val officialRate = referenceRate(spend, home, official)
         val via = official?.viaUnionPay(spend, home) == true
 
@@ -151,17 +153,20 @@ object RateEngine {
     private fun referenceRate(spend: Currency, home: Currency, official: OfficialRates?): BigDecimal? =
         if (spend == home) BigDecimal.ONE else official?.cross(spend, home)
 
-    fun quoteAll(wallet: Wallet, official: OfficialRates?, unionPay: UnionPayRates? = null): WalletQuote = WalletQuote(
-        quotes = wallet.cards.mapNotNull { quote(it, wallet.spend, wallet.home, official, unionPay, wallet.cards) },
+    fun quoteAll(
+        wallet: Wallet, official: OfficialRates?, unionPay: UnionPayRates? = null,
+        history: Map<LocalDate, OfficialRates> = emptyMap(),
+    ): WalletQuote = WalletQuote(
+        quotes = wallet.cards.mapNotNull { quote(it, wallet.spend, wallet.home, official, unionPay, wallet.cards, history) },
         official = referenceRate(wallet.spend, wallet.home, official),
         viaUnionPay = official?.viaUnionPay(wallet.spend, wallet.home) == true,
     )
 
     /** Наценка карты к курсу ЦБ по её чекам покупок (0,031 — на 3,1 % дороже); null без данных. */
-    fun markup(card: BankCard, official: OfficialRates?): BigDecimal? {
-        official ?: return null
+    fun markup(card: BankCard, official: OfficialRates?, history: Map<LocalDate, OfficialRates> = emptyMap()): BigDecimal? {
         val ratios = card.purchases.filter { it.isValid && it.spend != card.currency }.mapNotNull { p ->
-            val ref = official.cross(p.spend, card.currency) ?: return@mapNotNull null
+            val reference = history[p.date] ?: official?.takeIf { it.date == p.date } ?: return@mapNotNull null
+            val ref = reference.cross(p.spend, card.currency) ?: return@mapNotNull null
             if (ref.signum() == 0) null else p.paid.divide(p.price, MC).divide(ref, MC).subtract(BigDecimal.ONE, MC)
         }
         if (ratios.isEmpty()) return null
@@ -213,6 +218,7 @@ object RateEngine {
         spend: Currency,
         official: OfficialRates?,
         unionPay: UnionPayRates?,
+        history: Map<LocalDate, OfficialRates>,
     ): Pair<BigDecimal, RateBasis>? {
         if (card.currency == spend) return BigDecimal.ONE to RateBasis.RECEIPTS
         val p = card.purchaseFor(spend)
@@ -220,13 +226,15 @@ object RateEngine {
         if (card.unionPay && card.kind == CardKind.CARD) {
             unionPay?.cardRate(spend, card.currency)?.let { return it to RateBasis.UNIONPAY }
         }
-        return byOfficial(card, spend, official)
+        return byOfficial(card, spend, official, history)
     }
 
     /** Без чека: курс ЦБ (или справочный) с наценкой карты по её чекам. */
-    private fun byOfficial(card: BankCard, spend: Currency, official: OfficialRates?): Pair<BigDecimal, RateBasis>? {
+    private fun byOfficial(
+        card: BankCard, spend: Currency, official: OfficialRates?, history: Map<LocalDate, OfficialRates>,
+    ): Pair<BigDecimal, RateBasis>? {
         val o = official?.cross(spend, card.currency) ?: return null
-        val m = markup(card, official) ?: return o to RateBasis.OFFICIAL
+        val m = markup(card, official, history) ?: return o to RateBasis.OFFICIAL
         return o.multiply(BigDecimal.ONE.add(m, MC), MC) to RateBasis.ESTIMATE
     }
 

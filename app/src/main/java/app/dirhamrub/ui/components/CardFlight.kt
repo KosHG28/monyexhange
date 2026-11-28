@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
@@ -30,12 +31,12 @@ internal data class CardFlightKey(val cardId: String, val source: CardFlightSour
 
 /** The same payment can be present on both screens, with a different origin on each. */
 internal class CardFlight {
-    private val origins = mutableStateMapOf<CardFlightKey, Rect>()
+    private val origins = mutableStateMapOf<CardFlightKey, () -> Rect?>()
     var flying by mutableStateOf<CardFlightKey?>(null)
 
-    fun originOf(key: CardFlightKey): Rect? = origins[key]
+    fun originOf(key: CardFlightKey): Rect? = origins[key]?.invoke()
 
-    internal fun place(key: CardFlightKey, bounds: Rect?) {
+    internal fun place(key: CardFlightKey, bounds: (() -> Rect?)?) {
         if (bounds == null) origins.remove(key) else origins[key] = bounds
     }
 }
@@ -48,10 +49,17 @@ internal fun Modifier.flightOrigin(cardId: String, source: CardFlightSource = Ca
     DisposableEffect(key, flight) { onDispose { flight.place(key, null) } }
     this
         .onGloballyPositioned { coordinates ->
-            flight.place(key, coordinates.cardFlightBounds().takeUnless { it.isEmpty })
+            flight.place(key) {
+                if (!coordinates.isAttached) null else visibleFlightBounds(
+                    coordinates.cardFlightBounds(), coordinates.boundsInRoot(),
+                )
+            }
         }
         .graphicsLayer { alpha = if (flight.flying == key) 0f else 1f }
 }
+
+internal fun visibleFlightBounds(bounds: Rect, visible: Rect): Rect? =
+    bounds.takeIf { !it.isEmpty && visible.width >= bounds.width - 1f && visible.height >= bounds.height - 1f }
 
 internal fun LayoutCoordinates.cardFlightBounds(): Rect =
     Rect(positionInRoot(), Size(size.width.toFloat(), size.height.toFloat()))

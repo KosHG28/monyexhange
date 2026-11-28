@@ -58,6 +58,12 @@ class PricePipeline(private val metrics: LabelMetrics) {
     private val embedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = metrics.mainTypeface }
     /** Цвета ценников по меткам — их берёт из кадров [TagColorAnalyzer], сглаженно. */
     private val colors = HashMap<Long, TagColors>()
+    private data class LabelContent(
+        val value: BigDecimal, val currency: Currency, val home: Currency,
+        val rate: BigDecimal?, val official: BigDecimal?,
+        val amount: String, val homeAmount: BigDecimal?, val officialAmount: BigDecimal?,
+    )
+    private val contents = HashMap<Long, LabelContent>()
 
     private var lastTracked: List<TrackedPrice> = emptyList()
     private var photoGeneration = 0L
@@ -100,8 +106,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     /** Цены, у которых нужны цвета ценника (фоновый поток анализатора). */
-    fun sampleTargets(): List<SampleTarget> = synchronized(this) {
-        if (!embedded) return emptyList()
+    fun sampleTargets(generation: Long): List<SampleTarget> = synchronized(this) {
+        if (!embedded || paused || generation != photoGeneration) return emptyList()
         lastTracked.filter { it.confident }.mapNotNull { t ->
             val e = t.extent
             if (t.angle == 0f) {
@@ -114,8 +120,9 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     /** Новые цвета ценника для метки [id]: смешиваются с прежними, чтобы подложка не мигала. */
-    fun setColors(id: Long, paperStart: Int, paperEnd: Int, ink: Int) {
+    fun setColors(generation: Long, id: Long, paperStart: Int, paperEnd: Int, ink: Int) {
         synchronized(this) {
+            if (paused || generation != photoGeneration) return
             val old = colors[id]
             colors[id] = if (old == null) {
                 TagColors(paperStart, paperEnd, ink)
@@ -140,6 +147,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             tracker.clear()
             shownAt.clear()
             colors.clear()
+            contents.clear()
             snapshotCurrencies.clear()
             lastTracked = emptyList()
             focusId = NO_FOCUS
@@ -165,10 +173,10 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     /** Кадр OCR (фоновый поток). */
-    fun onText(text: Text?, nowMs: Long) {
-        val (generation, activeParser, spend) = synchronized(this) {
-            if (paused) return
-            Triple(photoGeneration, parser, spend)
+    fun onText(text: Text?, nowMs: Long, generation: Long) {
+        val (activeParser, spend) = synchronized(this) {
+            if (paused || generation != photoGeneration) return
+            parser to spend
         }
         // Границы экрана: цены у левого и правого края могли обрезаться — их не показываем.
         val width = viewWidth
@@ -191,6 +199,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         if (lastTracked.isEmpty()) {
             shownAt.clear()
             colors.clear()
+            contents.clear()
             focusId = NO_FOCUS
             _frames.value = LabelFrame.EMPTY
             return
@@ -203,6 +212,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val alive = lastTracked.mapTo(HashSet()) { it.id }
         shownAt.keys.retainAll(alive)
         colors.keys.retainAll(alive)
+        contents.keys.retainAll(alive)
 
         // Фокус — актуальная цена ближе всех к центру свободной части экрана (уверенные важнее догадок).
         // Прежний фокус держим, пока он не заметно дальше нового: метка не прыгает от дрожания рук.
@@ -233,9 +243,19 @@ class PricePipeline(private val metrics: LabelMetrics) {
             val focused = t.id == focusId
             val printed = snapshotCurrencies[t.id] ?: spend
             val canQuote = printed == spend && (!paused || t.confident)
-            val homeAmount = rate?.takeIf { canQuote }?.let { t.value.multiply(it, MC) }
-            val amount = homeAmount?.let { "${Numbers.cheat(it)} ${home.mark}" }
-                ?: "${Numbers.groupInput(Numbers.exactInput(t.value))} ${printed.mark}"
+            val rowRate = rate.takeIf { canQuote }
+            val rowOfficial = official.takeIf { canQuote }
+            val cached = contents[t.id]
+            val content = if (cached != null && cached.value == t.value && cached.currency == printed &&
+                cached.home == home && cached.rate == rowRate && cached.official == rowOfficial) cached else {
+                val homeAmount = rowRate?.let { t.value.multiply(it, MC) }
+                val amount = homeAmount?.let { "${Numbers.cheat(it)} ${home.mark}" }
+                    ?: "${Numbers.groupInput(Numbers.exactInput(t.value))} ${printed.mark}"
+                LabelContent(t.value, printed, home, rowRate, rowOfficial, amount, homeAmount,
+                    rowOfficial?.let { t.value.multiply(it, MC) }).also { contents[t.id] = it }
+            }
+            val homeAmount = content.homeAmount
+            val amount = content.amount
             val text = when {
                 t.isOld -> "было $amount"
                 !t.confident -> "$amount?"
@@ -248,7 +268,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             // Вписываем только уверенные цены с пересчётом: догадку, выглядящую как настоящая цена, не рисуем.
             if (!paused && embedded && t.confident && homeAmount != null) {
                 // Вписанная сумма появляется своей анимацией (проявляется слева направо) — без общего затухания.
-                val label = embeddedLabel(t, focused, alpha, first, "${Numbers.cheat(homeAmount)} ${home.mark}", homeAmount, official)
+                val label = embeddedLabel(t, focused, alpha, first, amount, homeAmount, content.officialAmount)
                 if (label != null) {
                     labels += label
                     continue
@@ -299,7 +319,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 textY = pill.top + padY - fm.ascent,
                 shownAt = first,
                 homeAmount = homeAmount,
-                officialAmount = official?.takeIf { canQuote }?.let { t.value.multiply(it, MC) },
+                officialAmount = content.officialAmount,
                 sourceCurrency = snapshotCurrencies[t.id],
             )
         }
@@ -382,7 +402,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             pivotY = py,
             shownAt = shownAt,
             homeAmount = homeAmount,
-            officialAmount = official?.let { t.value.multiply(it, MC) },
+            officialAmount = official,
         )
     }
 

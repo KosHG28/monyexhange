@@ -66,7 +66,7 @@ class QuoteWidget : AppWidgetProvider() {
         val home = wallet.home
         val unionPay = state.unionPay
         val reference = state.official?.withUnionPay(unionPay)
-        val quote = RateEngine.quoteAll(wallet, reference, unionPay)
+        val quote = RateEngine.quoteAll(wallet, reference, unionPay, state.history)
         val best = quote.best
         val perUnit = best?.homePerUnit ?: quote.official
         val chips = QuickSums.chips(spend)

@@ -235,4 +235,15 @@ class CalculatorTest {
         assertEquals(BigDecimal("0.1625"), type(*digits("1,25*0,13=")).value)
         assertEquals("1,23", type(*digits("1,234")).serialize())
     }
+
+    @Test fun cancellationKeepsLowDigitsAndFullCameraBasketCanStillBeEdited() {
+        val precise = Expression.parse("987654321098*987654321098+1-987654321098*987654321098")
+        check(precise.value.compareTo(java.math.BigDecimal.ONE) == 0)
+        for (count in 29..31) {
+            val basket = Expression.fromItems(List(count) { java.math.BigDecimal.TEN })
+            val restored = Expression.parse(basket.serialize())
+            val edited = restored.press(Key.Plus).press(Key.Digit(1))
+            check(edited.value.compareTo(java.math.BigDecimal(count * 10L + 1)) == 0)
+        }
+    }
 }

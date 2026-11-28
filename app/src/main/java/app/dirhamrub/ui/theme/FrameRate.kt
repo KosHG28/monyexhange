@@ -45,7 +45,9 @@ fun AdaptiveFrameRate(content: @Composable () -> Unit) {
     val window = (view.parent as? DialogWindowProvider)?.window ?: view.context.activity()?.window
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val reduce = LocalReduceMotion.current
-    val controller = remember(view, window) { FrameRateController(view, window) }
+    // Compose updates its own AndroidComposeView on draw. Request the window's app vote on its host.
+    val voteView = (view.parent as? View) ?: view
+    val controller = remember(view, voteView, window) { FrameRateController(view, voteView, window) }
     val scroll = remember(controller) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -108,16 +110,20 @@ fun HighFrameRate(active: Boolean) {
     }
 }
 
-private class FrameRateController(private val view: View, private val window: Window?) {
+private class FrameRateController(
+    private val view: View,
+    private val voteView: View,
+    private val window: Window?,
+) {
     private data class DisplayResolution(val id: Int, val width: Int, val height: Int)
 
-    private val policy = FrameRatePolicy()
+    private val policy = FrameRatePolicy(touchBoostMs = 450L)
     private val events = Channel<Unit>(Channel.CONFLATED)
     private var appliedCategory: Boolean? = null
     private var legacyResolution: DisplayResolution? = null
     private var legacyBoostRate: Float? = null
     private val originalWindowRate = window?.attributes?.preferredRefreshRate ?: 0f
-    private val originalViewRate = if (Build.VERSION.SDK_INT >= 35) view.requestedFrameRate else 0f
+    private val originalViewRate = if (Build.VERSION.SDK_INT >= 35) voteView.requestedFrameRate else 0f
 
     fun observeLegacyDisplay(): () -> Unit {
         if (Build.VERSION.SDK_INT >= 35 || window == null) return {}
@@ -180,7 +186,7 @@ private class FrameRateController(private val view: View, private val window: Wi
             if (appliedCategory == high) return
             appliedCategory = high
             // NO_PREFERENCE relinquishes our vote, allowing the system/panel to choose its idle rate.
-            category(view, if (high) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
+            category(voteView, if (high) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE)
         } else {
             val boost = legacyBoostRate.takeIf { high }
             setWindowRate(boost ?: originalWindowRate)
@@ -188,7 +194,7 @@ private class FrameRateController(private val view: View, private val window: Wi
     }
 
     fun restore() {
-        if (Build.VERSION.SDK_INT >= 35) category(view, originalViewRate)
+        if (Build.VERSION.SDK_INT >= 35) category(voteView, originalViewRate)
         else setWindowRate(originalWindowRate)
         appliedCategory = null
     }

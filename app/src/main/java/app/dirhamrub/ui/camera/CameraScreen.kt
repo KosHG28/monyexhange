@@ -1,5 +1,6 @@
 package app.dirhamrub.ui.camera
 
+import android.graphics.Bitmap
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
@@ -109,7 +110,6 @@ import java.math.BigDecimal
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -159,7 +159,6 @@ private fun CameraError(error: Throwable?, onBack: () -> Unit) {
 internal val Scrim = Color(0xB3101820)
 
 /** Через сколько удержания пальца метки скрываются (короткий тап не мигает). */
-private const val REVEAL_DELAY_MS = 220L
 private const val HOLD_HINT_MS = 4000L
 private const val MODE_TOAST_MS = 1600L
 
@@ -298,17 +297,17 @@ private fun CameraContent(
                 .build()
         }
     }
-    val analyzer = remember(pipeline, recognizer) {
+    fun liveAnalyzer(generation: Long): TagColorAnalyzer {
         val mlKit = MlKitAnalyzer(listOf(recognizer), ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED, executor) { result ->
             // Ошибка разбора одного кадра не должна ронять приложение: пропускаем кадр.
             try {
-                pipeline.onText(result.getValue(recognizer), SystemClock.uptimeMillis())
+                pipeline.onText(result.getValue(recognizer), SystemClock.uptimeMillis(), generation)
             } catch (e: Exception) {
                 Log.e(TAG, "Кадр не разобран", e)
             }
         }
         // Перед распознаванием — цвета ценников вокруг найденных цен, для вписывания сумм.
-        TagColorAnalyzer(mlKit, pipeline)
+        return TagColorAnalyzer(mlKit, pipeline, generation)
     }
     DisposableEffect(lifecycleOwner) {
         onDispose {
@@ -327,13 +326,14 @@ private fun CameraContent(
     DisposableEffect(camera) {
         onDispose { frozen = null }
     }
-    LaunchedEffect(paused, analyzer, lifecycleOwner) {
+    var captured by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(paused, camera, lifecycleOwner) {
         if (!paused) {
             frozen = null
             photoReading = false
             photoError = false
-            pipeline.setPaused(false)
-            camera.setImageAnalysisAnalyzer(executor, analyzer)
+            val generation = pipeline.setPaused(false)
+            camera.setImageAnalysisAnalyzer(executor, liveAnalyzer(generation))
             try {
                 camera.bindToLifecycle(lifecycleOwner)
                 bindError = null
@@ -343,14 +343,11 @@ private fun CameraContent(
             }
             return@LaunchedEffect
         }
+        val bitmap = captured ?: return@LaunchedEffect
+        captured = null
         val generation = pipeline.setPaused(true)
-        val bitmap = runCatching { previewHolder[0]?.bitmap }.getOrNull()
         camera.clearImageAnalysisAnalyzer()
         camera.unbind()
-        if (bitmap == null) {
-            photoError = true
-            return@LaunchedEffect
-        }
         frozen = bitmap.asImageBitmap()
         photoReading = true
         val client = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }.getOrNull()
@@ -552,19 +549,12 @@ private fun CameraContent(
                 }
                 .pointerInput(paused) {
                     detectTapGestures(
-                        // Удержание пальца — настоящие ценники без меток (короткий тап не мигает).
+                        onLongPress = { reveal.value = true },
                         onPress = {
-                            coroutineScope {
-                                val show = launch {
-                                    delay(REVEAL_DELAY_MS)
-                                    reveal.value = true
-                                }
-                                try {
-                                    tryAwaitRelease()
-                                } finally {
-                                    show.cancel()
-                                    reveal.value = false
-                                }
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                reveal.value = false
                             }
                         },
                     ) { p ->
@@ -632,7 +622,17 @@ private fun CameraContent(
                 onBack = onBack,
                 onSelectCard = onSelectCard,
                 onTorch = { torch = !torch },
-                onPause = { paused = !paused },
+                onPause = {
+                    if (paused) paused = false else {
+                        val bitmap = runCatching { previewHolder[0]?.bitmap }.getOrNull()
+                        if (bitmap != null) {
+                            captured = bitmap
+                            paused = true
+                        } else {
+                            android.widget.Toast.makeText(context, R.string.camera_photo_retry, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 onToggleMode = {
                     onEmbeddedChange(!embedded)
                     modeToast = !embedded

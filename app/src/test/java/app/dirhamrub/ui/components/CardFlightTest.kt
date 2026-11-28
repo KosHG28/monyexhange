@@ -14,13 +14,20 @@ class CardFlightTest {
         val thumbnail = Rect(28f, 250f, 74f, 280f)
         val walletRow = Rect(14f, 160f, 346f, 244f)
 
-        registry.place(calculator, thumbnail)
-        registry.place(wallet, walletRow)
+        registry.place(calculator) { thumbnail }
+        registry.place(wallet) { walletRow }
         assertEquals(thumbnail, registry.originOf(calculator))
         assertEquals(walletRow, registry.originOf(wallet))
 
         registry.place(wallet, null)
         assertNull(registry.originOf(wallet))
         assertEquals(thumbnail, registry.originOf(calculator))
+    }
+
+    @Test
+    fun clippedThumbnailDoesNotReceiveReturnFlight() {
+        val bounds = Rect(20f, 10f, 66f, 40f)
+        assertNull(visibleFlightBounds(bounds, Rect(20f, 26f, 66f, 40f)))
+        assertEquals(bounds, visibleFlightBounds(bounds, bounds))
     }
 }

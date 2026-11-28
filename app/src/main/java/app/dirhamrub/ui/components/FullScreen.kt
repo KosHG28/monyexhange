@@ -49,6 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -111,10 +114,21 @@ fun FullScreen(
         val contentLayer = if (flight == null) Modifier else Modifier.graphicsLayer {
             alpha = if (flight.fallback) 1f else flight.contentAlpha
         }
+        val blockInput = flight != null && !flight.settled && !flight.fallback
+        val inputSemantics = if (blockInput) Modifier.clearAndSetSemantics { } else Modifier
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().then(backdropLayer).background(background), content = backdrop)
-            Box(Modifier.fillMaxSize().then(contentLayer).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Box(Modifier.fillMaxSize().then(contentLayer).then(inputSemantics).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 scope.content()
+            }
+            if (blockInput) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = if (flight.movingTarget == null) 0.10f else 0f
+                }.background(background).pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
+                })
             }
             if (flight != null) CardMorphOverlay(flight)
         }
@@ -148,7 +162,7 @@ fun FullScreen(
             visible.targetState = false
         } else if (flight != null && !flight.settled) {
             // The preview is a lazy item. Its placement and drawing content may arrive separately.
-            val target = withTimeoutOrNull(EDITOR_SURFACE_MOTION_MS.toLong() * 3) {
+            val target = withTimeoutOrNull(96L) {
                 snapshotFlow { flight.target?.takeIf { flight.card != null } }.first { it != null }
             }
             if (target != null) {

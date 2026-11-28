@@ -27,7 +27,9 @@ object Numbers {
             for (ch in text) {
                 when {
                     ch.isWhitespace() || ch == NBSP || ch == ' ' || ch == ' ' -> Unit
-                    ch == ',' -> append('.')
+                    ch == ',' || ch == '٫' -> append('.')
+                    ch == '٬' -> Unit
+                    ch.digitToIntOrNull() != null -> append(ch.digitToInt())
                     else -> append(ch)
                 }
             }
@@ -119,7 +121,9 @@ object Numbers {
      * Набранное в поле суммы: только цифры и одна запятая (точка — тоже запятая), без пробелов —
      * разряды поле показывает само. «15 000.5» → «15000,5», «,5» → «0,5».
      */
-    fun cleanInput(text: String): String {
+    fun cleanInput(raw: String): String {
+        val text = raw.replace('٫', '.').filterNot { it == '٬' }
+            .map { it.digitToIntOrNull()?.digitToChar() ?: it }.joinToString("")
         val dot = text.lastIndexOf('.')
         val commaIndex = text.lastIndexOf(',')
         // In a pasted amount with both separators, the rightmost one is decimal.

@@ -76,4 +76,19 @@ class BankImportTest {
         val different = BankImport.candidates(purchase + "Покупка отклонена 7 000 JPY", Currency.USD)
         assertEquals(listOf(BankOperation.PURCHASE, BankOperation.UNSUCCESSFUL), different.map { it.operation })
     }
+
+    @Test fun dateHeadersAndYenNeedTheCorrectOperationAndCurrency() {
+        val first = java.time.LocalDate.of(2026, 11, 12)
+        val second = first.plusDays(2)
+        val imports = BankImport.candidates(listOf(
+            first.toString(), "Покупка 5 000 JPY", "Списано 32 USD",
+            second.toString(), "Покупка 2 500 ¥", "Списано 18 USD",
+        ), Currency.USD)
+        assertEquals(2, imports.size)
+        assertEquals(first, imports[0].date)
+        assertEquals(Currency.JPY, imports[0].counterpart?.currency)
+        assertEquals(second, imports[1].date)
+        assertNull(imports[1].counterpart)
+        assertEquals(java.math.BigDecimal("2500"), imports[1].ambiguousYen)
+    }
 }

@@ -47,8 +47,7 @@ data class Expression(
      * Значение: сначала умножение, потом сложение и вычитание. Недописанный хвост («3 × ») не считается —
      * пока набирают второй множитель, видно 3, а не 0.
      */
-    val value: BigDecimal
-        get() {
+    val value: BigDecimal by lazy(LazyThreadSafetyMode.PUBLICATION) {
             var count = terms.size
             if (count > 1 && terms.last().isEmpty()) count--
             var sum = BigDecimal.ZERO
@@ -56,14 +55,14 @@ data class Expression(
             var minus = false
             for (i in 1 until count) {
                 if (ops[i - 1] == Op.TIMES) {
-                    product = product.multiply(number(i), MC)
+                    product = product.multiply(number(i))
                 } else {
-                    sum = if (minus) sum.subtract(product, MC) else sum.add(product, MC)
+                    sum = if (minus) sum.subtract(product) else sum.add(product)
                     minus = ops[i - 1] == Op.MINUS
                     product = number(i)
                 }
             }
-            return if (minus) sum.subtract(product, MC) else sum.add(product, MC)
+            if (minus) sum.subtract(product) else sum.add(product)
         }
 
     private fun number(i: Int): BigDecimal = signed(terms[i]) ?: BigDecimal.ZERO
@@ -183,6 +182,13 @@ data class Expression(
         const val MAX_INT_DIGITS = 12
         const val MAX_FRACTION = 2
         const val MAX_TERMS = 30
+
+        fun fromItems(items: List<BigDecimal>): Expression = when {
+            items.isEmpty() -> Expression()
+            items.size == 1 -> of(items.single())
+            items.size >= MAX_TERMS -> Expression(listOf(Numbers.exactInput(items.reduce(BigDecimal::add))))
+            else -> Expression(items.map(Numbers::exactInput))
+        }
 
         fun of(value: BigDecimal): Expression =
             if (value.signum() == 0) Expression() else Expression(listOf(Numbers.exactInput(value)), fresh = true)

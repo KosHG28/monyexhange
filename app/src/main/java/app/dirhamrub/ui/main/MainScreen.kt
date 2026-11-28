@@ -51,8 +51,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +96,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.inset
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -200,17 +199,17 @@ fun MainScreen(
     val colors = AppTheme.colors
     val wallet = state.wallet
     val quote = state.quote
-    val short = LocalConfiguration.current.screenHeightDp < SHORT_SCREEN_DP
     val compactAdd = wallet.cards.size >= 2
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)),
     ) {
-        Header(place.first, place.second, onOpenCountries, onOpenPlace, onOpenSettings)
-        // Итог и поле цены всегда на месте; прокручивается только то, что ниже (карточки, курс ЦБ),
-        // с мягким затуханием у краёв. Клавиатура тоже всегда на месте.
+      val short = maxHeight.value < SHORT_SCREEN_DP
+      val tight = maxHeight < 570.dp || LocalDensity.current.fontScale >= 1.3f
+      val keyHeightLimit = ((maxHeight * 0.55f - 38.dp) / 5).coerceAtLeast(24.dp)
+      val priceBlock: @Composable () -> Unit = {
         Column(Modifier.padding(horizontal = 16.dp)) {
             when {
                 countryOffer != null -> CountryBanner(countryOffer, onCountry)
@@ -231,14 +230,19 @@ fun MainScreen(
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+      }
+      Column(Modifier.fillMaxSize()) {
+        Header(place.first, place.second, onOpenCountries, onOpenPlace, onOpenSettings)
+        if (!tight) priceBlock()
         val paymentsScroll = rememberScrollState()
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .fadingScroll(paymentsScroll)
-                .padding(horizontal = 16.dp),
+                .fadingScroll(paymentsScroll),
         ) {
+          if (tight) priceBlock()
+          Column(Modifier.padding(horizontal = 16.dp)) {
             if (state.homePerUnit == null) {
                 // Считать не по чему — понятный блок с одной кнопкой вместо «—».
                 Spacer(Modifier.height(8.dp))
@@ -270,7 +274,11 @@ fun MainScreen(
                     state.official?.dailyTrend(wallet.spend, wallet.home, state.unionPay, state.previousUnionPay)
                 }
                 CbrLine(
-                    quote.official, dailyTrend, wallet.spend, wallet.home, (if (quote.viaUnionPay) state.unionPayLoading else state.ratesLoading),
+                    quote.official, dailyTrend,
+                    weeklyChange(state),
+                    wallet.spend, wallet.home, quote.viaUnionPay,
+                    if (quote.viaUnionPay) state.unionPayLoading else state.ratesLoading,
+                    if (quote.viaUnionPay) state.unionPayFailed else state.ratesFailed,
                     fetchedAt, LocalDate.now().toEpochDay(), ZoneId.systemDefault().id,
                     Modifier.weight(1f).padding(end = if (compactAdd) 12.dp else 0.dp), onRefreshRates,
                 )
@@ -288,6 +296,7 @@ fun MainScreen(
             }
             if (!compactAdd) Box(Modifier.tripMainEnter(TripEnter.ADD)) { AddButton(onAddCard) }
             Spacer(Modifier.height(4.dp))
+          }
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(6.dp))
@@ -295,9 +304,11 @@ fun MainScreen(
                 onKey = onKey, onCamera = onOpenCamera, onCameraPlaced = onCameraPlaced,
                 showTripleZero = state.inputCurrency.magnitude >= 4 || state.inputCurrency.digits == 0,
                 showDoubleZero = state.inputCurrency.digits == 0,
+                keyHeightLimit = keyHeightLimit.takeIf { tight },
             )
             Spacer(Modifier.height(8.dp))
         }
+      }
     }
 }
 
@@ -625,8 +636,21 @@ private fun PayList(
     val down = stringResource(R.string.payment_move_down)
     val displayed = drag.order
     val primary = LocalTripSharedTransition.current?.primaryCardId
+    val homeInput = state.active == Line.HOME
+    val input = if (homeInput) state.totals.home else state.totals.spend
+    val positive = input?.takeIf { it.signum() > 0 }
+    val currency = if (homeInput) state.wallet.spend else state.wallet.home
+    val digits = currency.digits.coerceAtLeast(2)
+    val rounding = state.settings.rounding
+    fun amountFor(rate: BigDecimal): BigDecimal? = positive?.let {
+        if (homeInput) divideOrZero(it, rate) else it.multiply(rate, MC)
+    }
+    val bestAmount = best?.let { amountFor(it.homePerUnit) }?.let { Numbers.rounded(it, rounding, digits) }
     Column(Modifier.fillMaxWidth().selectableGroup().then(gesture), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        var entranceIndex = 0
         for ((ordinal, id) in displayed.withIndex()) {
+            val index = entranceIndex
+            if (id != primary) entranceIndex++
             val card = byId.getValue(id)
             val q = quote.of(card.id)
             val selected = card.id == selectedId
@@ -646,7 +670,9 @@ private fun PayList(
                 selected = selected,
                 dragged = drag.dragged == id,
                 animateChanges = animateChanges,
-                entranceIndex = displayed.take(ordinal).count { it != primary },
+                entranceIndex = index,
+                paymentAmount = q?.let { amountFor(it.homePerUnit) },
+                bestRounded = bestAmount,
                 modifier = Modifier.graphicsLayer { translationY = drag.translationOf(id) },
                 actions = actions,
                 onClick = {
@@ -677,6 +703,8 @@ private fun PayRow(
     dragged: Boolean,
     animateChanges: Boolean,
     entranceIndex: Int,
+    paymentAmount: BigDecimal?,
+    bestRounded: BigDecimal?,
     modifier: Modifier,
     actions: List<CustomAccessibilityAction>,
     onClick: () -> Unit,
@@ -685,12 +713,14 @@ private fun PayRow(
     val colors = AppTheme.colors
     val type = AppTheme.type
     val wallet = state.wallet
+    val today = LocalDate.now()
+    val staleReceipt = remember(card, wallet.spend, wallet.home, state.official, state.ratesHistory, today) {
+        app.dirhamrub.domain.wallet.ReceiptAge.check(card, wallet.spend, wallet.home, today, state.official, state.ratesHistory)
+    }
     val isPrimary = card.id == LocalTripSharedTransition.current?.primaryCardId
     val isBest = best != null && best.card.id == card.id
     val homeInput = state.active == Line.HOME
-    val amount = state.totals.spend
-    // Отрицательный итог («100 − 250») картам не сумма: показываем их курсы.
-    val hasAmount = !state.expression.isEmpty && if (homeInput) state.expression.value.signum() > 0 else amount.signum() > 0
+    val amount = paymentAmount
     val rounding = state.settings.rounding
     val approx = q != null && (q.basis.approximate || q.basis == RateBasis.OFFICIAL)
     val sub: String
@@ -700,14 +730,11 @@ private fun PayRow(
             sub = stringResource(R.string.money_no_rate, wallet.spend.code)
             right = "—"
         }
-        hasAmount && homeInput -> {
-            // Ввод в рублях: сколько валюты трат выйдет этим способом и насколько меньше, чем лучшим.
-            val home = state.totals.home ?: BigDecimal.ZERO
-            val spend = if (q.homePerUnit.signum() == 0) BigDecimal.ZERO else home.divide(q.homePerUnit, MC)
-            val bestSpend = best?.homePerUnit?.takeIf { it.signum() != 0 }?.let { home.divide(it, MC) }
+        amount != null && homeInput -> {
+            val spend = amount
             // Разница — из показанных сумм, чтобы сходилась с ними на экране.
             val digits = wallet.spend.digits.coerceAtLeast(2)
-            val less = bestSpend?.let { Numbers.rounded(it, rounding, digits).subtract(Numbers.rounded(spend, rounding, digits)) }
+            val less = bestRounded?.let { it.subtract(Numbers.rounded(spend, rounding, digits)) }
                 ?.takeIf { !isBest && it.signum() > 0 }
             sub = when {
                 isBest -> stringResource(R.string.pay_best_most)
@@ -716,18 +743,15 @@ private fun PayRow(
             }
             right = (if (approx) "≈ " else "") + big(spend, state.settings.rounding, wallet.spend) + " " + wallet.spend.code
         }
-        hasAmount -> {
+        amount != null -> {
             val digits = wallet.home.digits.coerceAtLeast(2)
-            val dearer = best?.let {
-                Numbers.rounded(amount.multiply(q.homePerUnit, MC), rounding, digits)
-                    .subtract(Numbers.rounded(amount.multiply(it.homePerUnit, MC), rounding, digits))
-            }?.takeIf { !isBest && it.signum() > 0 }
+            val dearer = bestRounded?.let { Numbers.rounded(amount, rounding, digits).subtract(it) }?.takeIf { !isBest && it.signum() > 0 }
             sub = when {
                 isBest -> stringResource(R.string.pay_best)
                 dearer != null -> stringResource(R.string.pay_dearer, Numbers.money(dearer, digits) + " " + wallet.home.mark)
                 else -> ""
             }
-            right = (if (approx) "≈ " else "") + big(amount.multiply(q.homePerUnit, MC), state.settings.rounding, wallet.home) + " " + wallet.home.mark
+            right = (if (approx) "≈ " else "") + big(amount, rounding, wallet.home) + " " + wallet.home.mark
         }
         else -> {
             val date = when (q.basis) {
@@ -821,7 +845,13 @@ private fun PayRow(
                 Text(card.name, style = type.body.copy(fontWeight = FontWeight.Medium), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = if (isPrimary) Modifier.tripCardElement(TRIP_TITLE, cash = cash) else Modifier)
                 if (sub.isNotEmpty()) {
-                    Text(sub, style = type.caption, color = if (isBest && hasAmount) colors.good else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, style = type.caption, color = if (isBest && amount != null) colors.good else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (staleReceipt != null) {
+                    Text(
+                        stringResource(R.string.pay_stale_receipt, RuDates.short(staleReceipt.date)),
+                        style = type.caption, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             Spacer(Modifier.width(10.dp))
@@ -905,18 +935,38 @@ private fun PayIcon(card: BankCard, shared: Boolean) {
     }
 }
 
+private fun weeklyChange(state: MainUiState): BigDecimal? {
+    val earlier = state.officialWeekAgo ?: return null
+    val now = state.reference ?: return null
+    val spend = state.wallet.spend
+    val home = state.wallet.home
+    if (!state.quote.viaUnionPay) return now.trendPercent(earlier, spend, home)
+    val previousPay = state.unionPayWeekAgo ?: return null
+    val currentPay = state.unionPay ?: return null
+    if (previousPay.date !in currentPay.date.minusDays(10)..currentPay.date.minusDays(7)) return null
+    val previous = earlier.withUnionPay(previousPay)
+    if (!previous.viaUnionPay(spend, home)) return null
+    return now.copy(date = currentPay.date).trendPercent(previous.copy(date = previousPay.date), spend, home)
+}
+
 @Composable
-private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, spend: Currency, home: Currency,
-    loading: Boolean, fetchedAtMillis: Long, todayEpochDay: Long, zone: String,
+private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, weeklyTrend: BigDecimal?,
+    spend: Currency, home: Currency, viaUnionPay: Boolean,
+    loading: Boolean, failed: Boolean, fetchedAtMillis: Long, todayEpochDay: Long, zone: String,
     modifier: Modifier, onRefresh: () -> Unit,
 ) {
     RecompositionProbe("CbrLine")
     val colors = AppTheme.colors
+    val source = stringResource(if (viaUnionPay) R.string.currency_unionpay else R.string.cbr_label)
     val plainText = when {
-        loading -> stringResource(R.string.cbr_loading)
+        loading -> stringResource(R.string.rate_source_loading, source)
         rate == null -> stringResource(R.string.cbr_none)
-        else -> stringResource(R.string.cbr_line, stringResource(R.string.cbr_label), rateLabel(rate, spend, home, approximate = false))
+        else -> stringResource(R.string.cbr_line, source, rateLabel(rate, spend, home, approximate = false))
     }
+    val weekly = weeklyTrend?.takeIf { it.abs() >= BigDecimal("0.05") }?.let {
+        stringResource(R.string.rate_week_change, if (it.signum() > 0) "↑" else "↓", Numbers.percent(it.abs()))
+    }
+    val updateFailed = if (failed && !loading) stringResource(R.string.rate_source_failed) else null
     val text = buildAnnotatedString {
         append(plainText)
         if (rate != null && !loading) {
@@ -936,28 +986,28 @@ private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, spend: Currency,
                     append("%")
                 }
             }
-            fetchedAt(fetchedAtMillis, todayEpochDay, zone)?.let {
+            val detail = updateFailed ?: fetchedAt(fetchedAtMillis, todayEpochDay, zone)
+            if (detail != null) {
                 append(" · ")
-                append(it)
+                append(detail)
             }
         }
     }
-    val refresh = stringResource(R.string.official_refresh)
-    Text(
-        text,
-        style = AppTheme.type.caption.copy(fontSize = 12.5.sp),
-        color = colors.muted,
-        textAlign = TextAlign.Start,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .then(if (LocalTripSharedTransition.current?.primaryCardId != null) Modifier.tripSharedBounds(TRIP_RATE) else Modifier.tripMainEnter())
-            .fillMaxWidth()
-            .heightIn(min = 32.dp)
+    val refresh = stringResource(R.string.rate_source_refresh, source)
+    val style = AppTheme.type.caption.copy(fontSize = 12.5.sp)
+    val trip = LocalTripSharedTransition.current?.primaryCardId != null
+    Column(
+        modifier.fillMaxWidth().heightIn(min = 32.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClickLabel = refresh, onClick = onRefresh)
             .padding(vertical = 8.dp),
-    )
+    ) {
+        Text(text, style = style, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = if (trip) Modifier.tripSharedBounds(TRIP_RATE) else Modifier.tripMainEnter())
+        if (!loading && weekly != null) {
+            Text(weekly, color = colors.muted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
 }
 
 /** Время сегодняшней загрузки или дата более ранней. */

@@ -49,6 +49,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -204,7 +212,7 @@ private fun RatesSection(state: MainUiState, actions: SettingsActions) {
         val cbrStatus = when {
             state.ratesLoading -> stringResource(R.string.settings_loading)
             official == null -> stringResource(R.string.settings_no_rates)
-            state.ratesFailed -> stringResource(R.string.settings_offline)
+            state.ratesFailed -> stringResource(R.string.rate_source_failed)
             else -> fetchedText(state.officialFetchedAt, today)
         }
         SourceRow(
@@ -382,22 +390,27 @@ private fun LookSection(state: MainUiState, actions: SettingsActions) {
         val motions = MotionMode.entries
         val motion = state.settings.motion
         val reduced = LocalReduceMotion.current
-        var pendingMotion by remember(motion) { mutableStateOf<MotionMode?>(null) }
-        ChoiceRow(
-            stringResource(R.string.settings_motion),
-            listOf(stringResource(R.string.settings_as_system), stringResource(R.string.settings_motion_off)),
-            motions.indexOf(pendingMotion ?: motion),
-            onIndicatorSettled = { index ->
-                pendingMotion?.takeIf { it == motions[index] }?.let(actions.onMotion)
-            },
-        ) { index ->
-            val next = motions[index]
-            if (next == motion) {
-                pendingMotion = null
-            } else if (reduced) {
-                actions.onMotion(next)
-            } else {
-                pendingMotion = next
+        var animateIndicatorTo by remember { mutableStateOf<MotionMode?>(null) }
+        LaunchedEffect(animateIndicatorTo) {
+            if (animateIndicatorTo != null) {
+                delay(500)
+                animateIndicatorTo = null
+            }
+        }
+        CompositionLocalProvider(LocalReduceMotion provides (reduced && animateIndicatorTo == null)) {
+            ChoiceRow(
+                stringResource(R.string.settings_motion),
+                listOf(stringResource(R.string.settings_as_system), stringResource(R.string.settings_motion_off)),
+                motions.indexOf(motion),
+                onIndicatorSettled = { index ->
+                    if (animateIndicatorTo == motions[index]) animateIndicatorTo = null
+                },
+            ) { index ->
+                val next = motions[index]
+                if (next != motion) {
+                    animateIndicatorTo = next.takeIf { !reduced && next == MotionMode.OFF }
+                    actions.onMotion(next)
+                }
             }
         }
         Divider()
@@ -430,11 +443,12 @@ private fun AboutSection(onOnboarding: () -> Unit, onCrash: () -> Unit) {
             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, PRIVACY_URL.toUri())) }
         })
         Divider()
-        val report = remember(context) { CrashLog.last(context) }
-        val date = report?.let { crashDate(it) }
+        val timestamp by produceState<String?>(null, context) {
+            value = withContext(Dispatchers.IO) { CrashLog.lastTimestamp(context) }.orEmpty()
+        }
+        val date = timestamp?.let { crashDate(it) }
         val sub = if (date != null) stringResource(R.string.settings_crash_last, date)
-            else if (report == null) stringResource(R.string.settings_crash_none)
-            else null
+            else if (timestamp == "") stringResource(R.string.settings_crash_none) else null
         LinkRow(stringResource(R.string.settings_crash), sub, null, onCrash)
     }
     Spacer(Modifier.height(4.dp))
@@ -455,7 +469,13 @@ private fun CrashLogScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val colors = AppTheme.colors
     val type = AppTheme.type
-    var report by remember(context) { mutableStateOf(CrashLog.last(context)) }
+    var report by remember(context) { mutableStateOf<String?>(null) }
+    var loading by remember(context) { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(context) {
+        report = withContext(Dispatchers.IO) { CrashLog.last(context) }
+        loading = false
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -485,6 +505,10 @@ private fun CrashLogScreen(onBack: () -> Unit) {
         ) {
             Text(stringResource(R.string.crash_hint), style = type.caption.copy(fontSize = 13.sp), color = colors.muted, modifier = Modifier.padding(start = 4.dp, bottom = 10.dp))
             val text = report
+            if (loading) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+                return@Column
+            }
             if (text == null) {
                 Group { LinkRow(stringResource(R.string.settings_crash_none), null, null, null) }
                 return@Column
@@ -518,8 +542,10 @@ private fun CrashLogScreen(onBack: () -> Unit) {
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .clickable(role = Role.Button) {
-                            CrashLog.forget(context)
-                            report = null
+                            scope.launch {
+                                withContext(Dispatchers.IO) { CrashLog.forget(context) }
+                                report = null
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) { Text(stringResource(R.string.settings_crash_clear), style = type.bodyStrong, color = colors.danger) }

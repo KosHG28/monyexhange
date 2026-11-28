@@ -34,4 +34,12 @@ class RatesRaceTest {
         runCurrent()
         assertEquals(2, closed)
     }
+
+    @Test fun outdatedOfficialDoesNotCancelFreshMirror() = runTest {
+        val fresh = rates.copy(date = rates.date.plusDays(1))
+        val result = raceRates({ rates }, { delay(2500); fresh }, preferredDate = fresh.date)
+        assertEquals(CbrClient.SOURCE_MIRROR, result?.source)
+        assertEquals(fresh, result?.rates)
+        assertNull(raceRates({ rates }, { rates }, minimumDate = fresh.date))
+    }
 }

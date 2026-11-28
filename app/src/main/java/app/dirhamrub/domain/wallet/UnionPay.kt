@@ -39,7 +39,8 @@ object UnionPayParser {
     private val item = Regex("""\{[^\{\}]*\}""")
     private val trans = Regex(""""transCur"\s*:\s*"([A-Z]{3})"""")
     private val base = Regex(""""baseCur"\s*:\s*"([A-Z]{3})"""")
-    private val rate = Regex(""""rateData"\s*:\s*"?([0-9.]+(?:[eE][-+]?\d+)?)""")
+    private const val decimal = """(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?"""
+    private val rate = Regex(""""rateData"\s*:\s*(?:"($decimal)"|($decimal))\s*(?=[},])""")
 
     fun parse(json: String): UnionPayRates? {
         val d = date.find(json) ?: return null
@@ -47,13 +48,22 @@ object UnionPayParser {
             LocalDate.of(d.groupValues[1].toInt(), d.groupValues[2].toInt(), d.groupValues[3].toInt())
         }.getOrNull() ?: return null
         val out = HashMap<Currency, HashMap<Currency, BigDecimal>>()
+        if (!json.trim().let { it.startsWith('{') && it.endsWith('}') } ||
+            !Regex(""""exchangeRateJson"\s*:\s*\[""").containsMatchIn(json)) return null
         for (m in item.findAll(json)) {
             val body = m.value
             val t = trans.find(body)?.groupValues?.get(1)?.let(Currency::byCode) ?: continue
             val b = base.find(body)?.groupValues?.get(1)?.let(Currency::byCode) ?: continue
-            val r = rate.find(body)?.groupValues?.get(1)?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 } ?: continue
+            val r = rate.find(body)?.let { (it.groups[1] ?: it.groups[2])?.value?.toBigDecimalOrNull() } ?: return null
+            if (!validRate(r)) return null
             if (t != b) out.getOrPut(b) { HashMap() }[t] = r
         }
         return if (out.isEmpty()) null else UnionPayRates(day, out)
     }
+
+    internal fun validRate(rate: BigDecimal): Boolean =
+        rate.precision() <= 24 && rate.scale() in -8..20 && rate >= minimumRate && rate <= maximumRate
+
+    private val minimumRate = BigDecimal("0.00000001")
+    private val maximumRate = BigDecimal("100000000")
 }

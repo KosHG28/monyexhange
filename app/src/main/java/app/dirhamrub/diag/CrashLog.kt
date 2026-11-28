@@ -40,6 +40,11 @@ object CrashLog {
     fun last(context: Context): String? =
         read(context) ?: seen(context).takeIf { it.exists() }?.runCatching { readText() }?.getOrNull()
 
+    fun lastTimestamp(context: Context): String? =
+        sequenceOf(file(context), seen(context)).firstNotNullOfOrNull { path ->
+            runCatching { path.bufferedReader().use { it.readLine() } }.getOrNull()
+        }
+
     /** «Очистить» в настройках. */
     fun forget(context: Context) {
         file(context).delete()

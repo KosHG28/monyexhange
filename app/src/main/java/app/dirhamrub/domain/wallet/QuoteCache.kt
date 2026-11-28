@@ -1,11 +1,12 @@
 package app.dirhamrub.domain.wallet
 
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Bounded per-state cache. Expensive work never holds a monitor needed by the UI thread. */
 class QuoteCache {
     private data class Reference(val official: OfficialRates?, val up: UnionPayRates?, val result: OfficialRates?)
-    private data class Entry(val wallet: Wallet, val reference: OfficialRates?, val up: UnionPayRates?, val result: WalletQuote)
+    private data class Entry(val wallet: Wallet, val reference: OfficialRates?, val up: UnionPayRates?, val history: Map<LocalDate, OfficialRates>, val result: WalletQuote)
     @Volatile private var references = emptyArray<Reference>()
     @Volatile private var entries = emptyArray<Entry>()
     private val computed = AtomicInteger()
@@ -24,12 +25,12 @@ class QuoteCache {
         return result
     }
 
-    fun quote(wallet: Wallet, reference: OfficialRates?, up: UnionPayRates?): WalletQuote {
+    fun quote(wallet: Wallet, reference: OfficialRates?, up: UnionPayRates?, history: Map<LocalDate, OfficialRates> = emptyMap()): WalletQuote {
         val current = entries
         var i = 0
         while (i < current.size) {
             val old = current[i++]
-            if (old.reference !== reference || old.up !== up || old.wallet.spend != wallet.spend || old.wallet.home != wallet.home) continue
+            if (old.reference !== reference || old.up !== up || old.history !== history || old.wallet.spend != wallet.spend || old.wallet.home != wallet.home) continue
             if (old.wallet === wallet || old.wallet.cards === wallet.cards) return old.result
             if (old.wallet.cards.size == wallet.cards.size && old.wallet.cards.indices.all { index ->
                 val before = old.wallet.cards[index]
@@ -41,12 +42,12 @@ class QuoteCache {
             }) {
                 val cardsById = wallet.cards.associateBy { it.id }
                 val rebound = old.result.copy(quotes = old.result.quotes.map { q -> q.copy(card = cardsById.getValue(q.card.id)) })
-                store(Entry(wallet, reference, up, rebound))
+                store(Entry(wallet, reference, up, history, rebound))
                 return rebound
             }
         }
         computed.incrementAndGet()
-        return RateEngine.quoteAll(wallet, reference, up).also { store(Entry(wallet, reference, up, it)) }
+        return RateEngine.quoteAll(wallet, reference, up, history).also { store(Entry(wallet, reference, up, history, it)) }
     }
 
     private fun store(value: Entry) {

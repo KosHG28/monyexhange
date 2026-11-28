@@ -64,6 +64,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -236,7 +238,9 @@ fun DirhamApp(
     }
 
     LaunchedEffect(vm, context) {
-        vm.widgetUpdates.collect { QuoteWidget.refresh(context.applicationContext) }
+        @OptIn(FlowPreview::class)
+        val updates = vm.widgetUpdates.debounce(250)
+        updates.collect { QuoteWidget.refresh(context.applicationContext) }
     }
 
     LaunchedEffect(incomingScreen, state.loaded) {
@@ -248,10 +252,18 @@ fun DirhamApp(
         onScreenHandled()
     }
 
-    fun finishOnboarding(card: BankCard? = null, amount: BigDecimal? = null) {
-        onboardingForced = false
-        vm.finishOnboarding(card, amount)
-        country?.takeIf { Currency.forCountry(it) != null }?.let { vm.handleCountry(it, accept = null) }
+    var finishingOnboarding by remember { mutableStateOf(false) }
+    suspend fun finishOnboarding(card: BankCard?, amount: BigDecimal?): Boolean {
+        if (finishingOnboarding) return false
+        finishingOnboarding = true
+        try {
+            if (!vm.finishOnboarding(card, amount)) return false
+            onboardingForced = false
+            country?.takeIf { Currency.forCountry(it) != null }?.let { vm.handleCountry(it, accept = null) }
+            return true
+        } finally {
+            finishingOnboarding = false
+        }
     }
 
     fun sendPrices(items: List<BigDecimal>, currency: Currency) {
@@ -323,15 +335,20 @@ fun DirhamApp(
             onSpend = { currency, iso -> if (showOnboarding) vm.setSpend(currency, iso) },
             newCard = vm::newCard,
             onFinish = { card, amount ->
-                if (showOnboarding) {
+                if (showOnboarding && !finishingOnboarding) {
                     focus.clearFocus(force = true)
                     keyboard?.hide()
-                    completionCard = card
-                    finishOnboarding(card, amount)
+                    ioScope.launch {
+                        completionCard = card
+                        if (!finishOnboarding(card, amount)) {
+                            completionCard = null
+                            android.widget.Toast.makeText(context, R.string.editor_storage_failed, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             },
             onOpenEditor = { card, amount ->
-                if (showOnboarding && !transitioning) {
+                if (showOnboarding && !transitioning && !finishingOnboarding) {
                     focus.clearFocus(force = true)
                     keyboard?.hide()
                     editing = Editing(card, isNew = true, scan = true, fromOnboarding = true, onboardingAmount = amount)
@@ -386,7 +403,14 @@ fun DirhamApp(
             countryOffer = offer,
             tileOffer = tileOffer,
             onTileOffer = { accept ->
-                if (accept && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) ProFeatures.requestCameraTile(context)
+                if (accept) ProFeatures.requestCameraTile(context) { result ->
+                    val message = when (result) {
+                        ProFeatures.TileResult.MANUAL -> R.string.pro_tile_help
+                        ProFeatures.TileResult.ADDED -> R.string.pro_tile_added
+                        else -> null
+                    }
+                    if (message != null) android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                }
                 vm.markTileOffered()
             },
             onKey = vm::press,
@@ -530,7 +554,10 @@ fun DirhamApp(
             cards = state.wallet.cards,
             onPureBlack = vm::setPureBlack,
             onStyles = { cardStyleOpen = true },
-            onAppIcon = vm::setAppIcon,
+            onAppIcon = { icon ->
+                if (ProFeatures.applyAppIcon(context, icon)) vm.setAppIcon(icon)
+                else android.widget.Toast.makeText(context, R.string.pro_icon_failed, android.widget.Toast.LENGTH_LONG).show()
+            },
             onActivate = vm::activatePro,
             onDismiss = { proOpen = false },
             backEnabled = proOpen && !cardStyleOpen,
@@ -571,19 +598,20 @@ fun DirhamApp(
             home = editorHome,
             official = state.reference,
             unionPay = state.unionPay,
+            ratesHistory = state.ratesHistory,
             cards = state.wallet.cards,
             onSave = { card, images, staleShots ->
-                val saved = vm.saveCard(card)
-                if (saved) {
-                    if (e.fromOnboarding) {
+                val app = context.applicationContext
+                if (!ReceiptShots.prepare(app, card, images)) false else {
+                    val saved = if (e.fromOnboarding) {
                         completionCard = null
                         finishOnboarding(card, e.onboardingAmount ?: card.purchaseFor(editorSpend)?.price)
+                    } else vm.saveCard(card)
+                    if (saved && (images.isNotEmpty() || staleShots.isNotEmpty())) {
+                        ReceiptShots.prune(app, card, images.keys + staleShots)
                     }
-                    if (images.isNotEmpty() || staleShots.isNotEmpty()) ioScope.launch {
-                        ReceiptShots.update(context.applicationContext, card.id, images, staleShots)
-                    }
+                    saved
                 }
-                saved
             },
             onDelete = {
                 val deleted = vm.deleteCard(e.card.id)
@@ -630,6 +658,14 @@ fun DirhamApp(
                 onSelectCard = vm::selectCard,
                 onToCalculator = { prices, currency ->
                     sendPrices(prices, currency)
+                    editing = null
+                    editorClosing = false
+                    settingsOpen = false
+                    moneyOpen = false
+                    currenciesOpen = false
+                    guideOpen = false
+                    cardStyleOpen = false
+                    proOpen = false
                     cameraFromTile = false
                 },
                 onBack = { cameraFromTile = false },

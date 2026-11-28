@@ -167,6 +167,7 @@ fun CardEditorScreen(
     onDismiss: () -> Unit,
     /** Курсы UnionPay — для карт UnionPay. */
     unionPay: UnionPayRates? = null,
+    ratesHistory: Map<LocalDate, OfficialRates> = emptyMap(),
     /** Все карты кошелька: наличные из банкомата снимают с одной из них. */
     cards: List<BankCard> = emptyList(),
     /** Добавить пустой чек покупки в этой валюте (если его ещё нет). */
@@ -206,6 +207,7 @@ fun CardEditorScreen(
     // UnionPay — одна из платёжных систем: выбрали её — карта считается картой UnionPay (без отдельного переключателя).
     var network by rememberSaveable(card.id) { mutableStateOf(card.paymentNetwork) }
     val cash = kind == CardKind.CASH
+    val rateSpend = if (cash) currency else spend
     val savedTransfers = remember(card.id) {
         (listOfNotNull(card.transfer) + card.history).sortedByDescending { it.date }
     }
@@ -255,15 +257,14 @@ fun CardEditorScreen(
     var nextKey by rememberSaveable(card.id) { mutableStateOf(purchases.size) }
     // Свой курс — на ту же единицу, что в итоге и на картах («100 ₸ = …»); единица считается один раз при открытии,
     // чтобы не менялась, пока курс набирают.
-    val manualUnit = rememberSaveable(card.id) {
-        val auto = RateEngine.quote(card.withoutManual(spend, home), spend, home, official, unionPay, cards)?.homePerUnit
-        (auto ?: card.manualFor(spend, home)?.homePerUnit)?.let(Numbers::unitFor) ?: BigDecimal.ONE
+    val manualUnit = rememberSaveable(card.id, rateSpend) {
+        val auto = RateEngine.quote(card.withoutManual(rateSpend, home), rateSpend, home, official, unionPay, cards, ratesHistory)?.homePerUnit
+        (auto ?: card.manualFor(rateSpend, home)?.homePerUnit)?.let(Numbers::unitFor) ?: BigDecimal.ONE
     }
-    var manual by rememberSaveable(card.id) {
-        mutableStateOf(card.manualFor(spend, home)?.homePerUnit?.let { Numbers.exactInput(it.multiply(manualUnit)) }.orEmpty())
+    var manual by rememberSaveable(card.id, rateSpend) {
+        mutableStateOf(card.manualFor(rateSpend, home)?.homePerUnit?.let { Numbers.exactInput(it.multiply(manualUnit)) }.orEmpty())
     }
-    // Свой курс — за переключателем: выключен — считаем по чекам, второго курса на экране нет.
-    var manualOn by rememberSaveable(card.id) { mutableStateOf(card.manualFor(spend, home) != null) }
+    var manualOn by rememberSaveable(card.id, rateSpend) { mutableStateOf(card.manualFor(rateSpend, home) != null) }
     // Пополнение у новой карты — сначала заглушка с кнопкой «+ Добавить пополнение».
     var transferOpen by rememberSaveable(card.id) { mutableStateOf(card.transfer != null || card.history.isNotEmpty() || kind == CardKind.CASH) }
     var confirmDelete by remember(card.id) { mutableStateOf(false) }
@@ -281,7 +282,7 @@ fun CardEditorScreen(
     val haptics = rememberHaptics()
     var scan by remember(card.id) { mutableStateOf<ScanResult?>(null) }
     var bankReview by remember(card.id) { mutableStateOf<BankReview?>(null) }
-    val stagedShots = remember(card.id) { mutableMapOf<String, StagedReceiptImage>() }
+    val stagedShots = rememberSaveable(card.id, saver = stagedShotsSaver) { mutableMapOf<String, StagedReceiptImage>() }
     var currencyConflict by remember(card.id) { mutableStateOf(false) }
     fun hasReceiptAmounts(): Boolean =
         history.isNotEmpty() || regular.hasAmounts || withdrawal.hasAmounts ||
@@ -334,7 +335,7 @@ fun CardEditorScreen(
                     return@NfcCardReader
                 }
             }
-            network = result.info.network
+            if (!result.info.needsIssuerChoice) network = result.info.network
             haptics.play(Haptic.TICK)
         } else {
             haptics.play(Haptic.REJECT)
@@ -348,7 +349,7 @@ fun CardEditorScreen(
                 card.purchases.forEach { add(ReceiptShots.purchaseKind(it.spend.code)) }
                 if (savedTransfer != null) add(ReceiptShots.TRANSFER_KIND)
             }
-            ReceiptShots.entries(context.applicationContext, card.id, kinds)
+            ReceiptShots.entries(context.applicationContext, card, kinds)
         } else emptyList()
     }
     val pickScreenshot = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -361,11 +362,11 @@ fun CardEditorScreen(
                 receipt?.let { BankImport.candidates(it.lines, cardCurrency) }.orEmpty()
             }
             scan = when {
-                receipt == null -> ScanResult.ReadError
+                receipt == null || (pro && receipt.draftUri == null) -> ScanResult.ReadError
                 candidates.isEmpty() -> ScanResult.NotFound
                 else -> null
             }
-            if (receipt != null && candidates.isNotEmpty()) bankReview = BankReview(uri, receipt, candidates, cardCurrency)
+            if (receipt != null && scan == null) bankReview = BankReview(receipt.draftUri, receipt, candidates, cardCurrency)
             else haptics.play(Haptic.REJECT)
         }
     }
@@ -422,11 +423,11 @@ fun CardEditorScreen(
                 it.paid.compareTo(receipt.paid) == 0 && it.price.compareTo(receipt.price) == 0 } ?: receipt
         }
         val manualValue = Numbers.parse(manual)?.takeIf { manualOn && it.signum() > 0 }?.divide(manualUnit)
-        val oldManual = card.manualFor(spend, home)
+        val oldManual = card.manualFor(rateSpend, home)
         val updatedManual = manualValue?.let { value ->
-            oldManual?.takeIf { it.homePerUnit.compareTo(value) == 0 } ?: ManualRate(spend, home, value, today)
+            oldManual?.takeIf { it.homePerUnit.compareTo(value) == 0 } ?: ManualRate(rateSpend, home, value, today)
         }
-        val otherManual = card.manual.filterNot { it.spend == spend && it.home == home }
+        val otherManual = card.manual.filterNot { it.spend == rateSpend && it.home == home }
         val previewOrSaved = card.copy(
             name = name.trim().ifEmpty { defaultName },
             currency = currency,
@@ -494,6 +495,18 @@ fun CardEditorScreen(
       }
       Column(Modifier.fillMaxSize()) {
         val editorScroll = rememberLazyListState()
+        val invalidPurchase = purchases.indexOfFirst { pairInvalid(it.paid, it.price) }
+        val showReceipts = !manualOn || showErrors && (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal))
+        fun revealInvalidReceipt() {
+            val key = if (!cash && invalidPurchase >= 0) "purchase-${purchases[invalidPurchase].key}" else "funding"
+            scope.launch {
+                androidx.compose.runtime.withFrameNanos { }
+                val index = editorScroll.layoutInfo.let { layout ->
+                    layout.visibleItemsInfo.firstOrNull { it.key == key }?.index
+                } ?: if (key == "funding") 1 else 3 + invalidPurchase
+                if (index < editorScroll.layoutInfo.totalItemsCount) editorScroll.scrollToItem(index)
+            }
+        }
         ScreenBar(
             onBack = { back() },
             title = stringResource(
@@ -532,17 +545,16 @@ fun CardEditorScreen(
         }
         // Черновик из полей и его курс — для предпросмотра сверху и итога ниже.
         val draft by remember(card, spend, home, kind, defaultName, funding, official, cards) { derivedStateOf { build() } }
-        val previewSpend = if (cash) currency else spend
-        val travelQuote = remember(draft, previewSpend, home, official, unionPay, cards) {
-            RateEngine.quote(draft, previewSpend, home, official, unionPay, cards)
+        val previewSpend = rateSpend
+        val travelQuote = remember(draft, rateSpend, home, official, unionPay, cards, ratesHistory) {
+            RateEngine.quote(draft, rateSpend, home, official, unionPay, cards, ratesHistory)
         }
-        val auto = remember(draft, travelQuote, previewSpend, spend, home, official, unionPay, cards) {
-            if (previewSpend == spend && travelQuote?.basis != RateBasis.MANUAL) travelQuote
-            else RateEngine.quote(draft.withoutManual(spend, home), spend, home, official, unionPay, cards)
+        val auto = remember(draft, travelQuote, rateSpend, home, official, unionPay, cards, ratesHistory) {
+            if (travelQuote?.basis != RateBasis.MANUAL) travelQuote
+            else RateEngine.quote(draft.withoutManual(rateSpend, home), rateSpend, home, official, unionPay, cards, ratesHistory)
         }
-        val receipt = draft.effectiveTransfer?.takeIf { cash && it.isValid }
-        val previewHome = if (receipt != null && (travelQuote == null || currency == home)) receipt.sentCurrency else home
-        val q = if (previewHome == home) travelQuote else RateEngine.quote(draft, previewSpend, previewHome, official, unionPay, cards)
+        val previewHome = home
+        val q = travelQuote
         val amountInPreview = if (previewSpend == spend) previewAmount else PREVIEW_AMOUNT
         val preview = EditorCardPreview(
             draft, q, previewSpend, previewHome,
@@ -634,6 +646,9 @@ fun CardEditorScreen(
             EditorBlock(stringResource(R.string.editor_block_main), Modifier.cascade(cascade, 0)) {
                 if (!cash && nfcAvailability != NfcAvailability.UNSUPPORTED) {
                     NfcHint(nfc, enabled = nfcAvailability == NfcAvailability.READY, animate = !isClosing)
+                    if ((nfc as? NfcRead.Found)?.info?.needsIssuerChoice == true) {
+                        Hint(stringResource(R.string.nfc_choose_network))
+                    }
                     Spacer(Modifier.height(12.dp))
                 }
                 FieldLabel(stringResource(R.string.editor_name))
@@ -702,7 +717,7 @@ fun CardEditorScreen(
                 // Свой курс включён — чеки не нужны: блок с ними сворачивается, поле курса сразу на виду.
                 val reduceMotion = LocalReduceMotion.current
                 AnimatedVisibility(
-                    visible = !manualOn,
+                    visible = showReceipts,
                     enter = if (reduceMotion) EnterTransition.None else expandVertically(tween(260)) + fadeIn(tween(200)),
                     exit = if (reduceMotion) ExitTransition.None else shrinkVertically(tween(260)) + fadeOut(tween(160)),
                 ) {
@@ -895,7 +910,7 @@ fun CardEditorScreen(
                 }
             }
           }
-          if (!cash && !manualOn) {
+          if (!cash && showReceipts) {
             item(key = "purchases") {
                 EditorRateSegment {
                     SubTitle(stringResource(R.string.receipt_purchases))
@@ -936,7 +951,7 @@ fun CardEditorScreen(
                         val exact = auto.basis == RateBasis.RECEIPTS
                         ResultBox(
                             title = stringResource(if (exact) R.string.editor_result_title else R.string.editor_result_estimate),
-                            value = rateLabel(auto.homePerUnit, spend, home, approximate = !exact),
+                            value = rateLabel(auto.homePerUnit, rateSpend, home, approximate = !exact),
                             // Почему примерно — словами: чаще всего не указано, почём купили отданную валюту.
                             sub = when {
                                 exact -> null
@@ -956,7 +971,7 @@ fun CardEditorScreen(
                     on = manualOn,
                     onToggle = { manualOn = it },
                     unit = manualUnit,
-                    spend = spend,
+                    spend = rateSpend,
                     home = home,
                     value = manual,
                     onValueChange = { manual = it },
@@ -977,8 +992,9 @@ fun CardEditorScreen(
                     stringResource(when {
                         storageFailed -> R.string.editor_storage_failed
                         invalidManual() -> R.string.editor_manual_invalid
+                        invalidPurchase >= 0 && !cash -> R.string.editor_fix_purchase
                         else -> R.string.editor_fix_fields
-                    }),
+                    }, invalidPurchase + 1),
                     style = type.caption.copy(fontSize = 13.sp),
                     color = colors.danger,
                     modifier = Modifier
@@ -999,10 +1015,7 @@ fun CardEditorScreen(
                     if (invalid()) {
                         showErrors = true
                         if (cash && invalid(if (atm) regular else withdrawal) && !invalid(funding)) atm = !atm
-                        if (!cash && !manualOn) {
-                            val invalidIndex = purchases.indexOfFirst { pairInvalid(it.paid, it.price) }
-                            if (invalidIndex >= 0) scope.launch { editorScroll.scrollToItem(3 + invalidIndex) }
-                        }
+                        if (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal)) revealInvalidReceipt()
                         haptics.play(Haptic.REJECT)
                     } else {
                         focus.clearFocus(force = true)
@@ -1027,7 +1040,7 @@ fun CardEditorScreen(
                         if (existing == null) {
                             purchases.add(PurchaseDraft(nextKey++, receipt.spend, field(receipt.paid), field(receipt.price), date))
                         }
-                        if (pro && build().purchaseFor(receipt.spend)?.date == date) {
+                        if (pro && review.uri != null && build().purchaseFor(receipt.spend)?.date == date) {
                             stagedShots[ReceiptShots.purchaseKind(receipt.spend.code)] =
                                 StagedReceiptImage(review.uri, receipt, review.cardCurrency, date)
                         }
@@ -1040,7 +1053,7 @@ fun CardEditorScreen(
                         } else {
                             if (current != null && current != imported) history.add(0, current)
                             regular.replace(imported, home)
-                            if (pro) stagedShots[ReceiptShots.TRANSFER_KIND] =
+                            if (pro && review.uri != null) stagedShots[ReceiptShots.TRANSFER_KIND] =
                                 StagedReceiptImage(review.uri, receipt, review.cardCurrency, date)
                         }
                         trimHistory()

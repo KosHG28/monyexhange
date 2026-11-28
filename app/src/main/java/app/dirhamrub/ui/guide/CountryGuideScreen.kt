@@ -324,6 +324,7 @@ private fun FlagBackdrop(iso: String?, modifier: Modifier) {
 @Composable
 private fun ReportLink(text: String, iso: String?, country: String, updated: LocalDate?) {
     val context = LocalContext.current
+    var inaccessibleUrl by remember { mutableStateOf<String?>(null) }
     val issueTitle = stringResource(R.string.guide_report_title, country)
     val issueBody = stringResource(R.string.guide_report_body, country, iso.orEmpty(), updated?.toString() ?: "—")
     Box(
@@ -335,12 +336,32 @@ private fun ReportLink(text: String, iso: String?, country: String, updated: Loc
                 val url = REPORT_URL +
                     "?title=" + URLEncoder.encode(issueTitle, "UTF-8") +
                     "&body=" + URLEncoder.encode(issueBody, "UTF-8")
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                if (runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }.isFailure) {
+                    inaccessibleUrl = url
+                }
             }
             .padding(horizontal = 4.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
         Text(text, style = AppTheme.type.bodyStrong, color = AppTheme.colors.accent)
+    }
+    inaccessibleUrl?.let { url ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { inaccessibleUrl = null },
+            text = { Text(stringResource(R.string.guide_browser_missing)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    context.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("URL", url))
+                    inaccessibleUrl = null
+                }) { Text(stringResource(R.string.guide_copy_link)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { inaccessibleUrl = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 

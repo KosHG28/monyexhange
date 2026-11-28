@@ -16,11 +16,15 @@ import kotlin.math.roundToInt
 class TagColorAnalyzer(
     private val delegate: ImageAnalysis.Analyzer,
     private val pipeline: PricePipeline,
+    private val generation: Long,
 ) : ImageAnalysis.Analyzer {
     /** Сенсор → экран; приходит от CameraController, потому что координаты — VIEW_REFERENCED. */
     @Volatile private var sensorToView: Matrix? = null
     private val viewToSensor = Matrix()
     private val viewToBuffer = Matrix()
+    private data class Sample(val target: SampleTarget, val top: Int, val bottom: Int, val timeNs: Long)
+    private val previousSamples = HashMap<Long, Sample>()
+    private val center = FloatArray(4)
     private val outer = FloatArray(OUTER_POINTS * 2)
     private val inner = FloatArray(INNER_COLUMNS * INNER_ROWS * 2)
     private val outerColors = IntArray(OUTER_POINTS)
@@ -54,7 +58,8 @@ class TagColorAnalyzer(
     }
 
     private fun sample(image: ImageProxy, toView: Matrix) {
-        val targets = pipeline.sampleTargets()
+        val targets = pipeline.sampleTargets(generation)
+        previousSamples.keys.retainAll(targets.mapTo(HashSet()) { it.id })
         if (targets.isEmpty() || !toView.invert(viewToSensor)) return
         viewToBuffer.set(viewToSensor)
         viewToBuffer.postConcat(image.imageInfo.sensorToBufferTransformMatrix)
@@ -62,6 +67,24 @@ class TagColorAnalyzer(
         for (t in targets) {
             val h = t.height
             if (h <= 0f || t.width <= 0f) continue
+            val now = image.imageInfo.timestamp
+            center[0] = t.cx
+            center[1] = t.cy - h * 0.8f
+            center[2] = t.cx
+            center[3] = t.cy + h * 0.8f
+            viewToBuffer.mapPoints(center)
+            val leftAnchor = yuv.rgb(center[0], center[1])
+            val rightAnchor = yuv.rgb(center[2], center[3])
+            val previous = previousSamples[t.id]
+            val tolerance = maxOf(3f, h * 0.15f)
+            if (previous != null && now - previous.timeNs in 0L..350_000_000L &&
+                kotlin.math.abs(previous.target.cx - t.cx) < tolerance &&
+                kotlin.math.abs(previous.target.cy - t.cy) < tolerance &&
+                kotlin.math.abs(previous.target.width - t.width) < tolerance &&
+                kotlin.math.abs(previous.target.height - h) < tolerance &&
+                kotlin.math.abs(previous.target.angle - t.angle) < 4f &&
+                distance(previous.top, leftAnchor) < 450 && distance(previous.bottom, rightAnchor) < 450) continue
+            previousSamples[t.id] = Sample(t, leftAnchor, rightAnchor, now)
             // Точки считаются в системе строки (ровной), затем поворачиваются на её наклон:
             // у наклонённого ценника «над ценой» — это над строкой, а не над рамкой экрана (там стол).
             val rad = Math.toRadians(t.angle.toDouble())
@@ -102,7 +125,7 @@ class TagColorAnalyzer(
             // Бумага у начала и у конца строки: подложка — переходом между ними, как падает свет.
             val start = medianByLuma(side(START_INDICES))
             val end = medianByLuma(side(END_INDICES))
-            pipeline.setColors(t.id, start, end, ink)
+            pipeline.setColors(generation, t.id, start, end, ink)
         }
     }
 

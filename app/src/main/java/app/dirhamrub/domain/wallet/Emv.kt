@@ -14,11 +14,14 @@ data class EmvInfo(val brand: EmvBrand, val issuerCountry: Int?, val currency: C
      * Сеть для справочника и курсов: UnionPay — российского банка или зарубежного (по стране банка), МИР,
      * Visa/Mastercard зарубежного банка. Visa/Mastercard российского банка за границей не работают — null.
      */
+    val needsIssuerChoice: Boolean
+        get() = issuerCountry == null && (brand == EmvBrand.UNIONPAY || brand == EmvBrand.VISA || brand == EmvBrand.MASTERCARD)
+
     val network: CardNetwork?
         get() = when (brand) {
-            EmvBrand.UNIONPAY -> if (issuerCountry == RUSSIA) CardNetwork.UNIONPAY else CardNetwork.UNIONPAY_FOREIGN
+            EmvBrand.UNIONPAY -> if (needsIssuerChoice) null else if (issuerCountry == RUSSIA) CardNetwork.UNIONPAY else CardNetwork.UNIONPAY_FOREIGN
             EmvBrand.MIR -> CardNetwork.MIR
-            EmvBrand.VISA, EmvBrand.MASTERCARD -> if (issuerCountry == RUSSIA) null else CardNetwork.VISA_MC_FOREIGN
+            EmvBrand.VISA, EmvBrand.MASTERCARD -> if (needsIssuerChoice || issuerCountry == RUSSIA) null else CardNetwork.VISA_MC_FOREIGN
             EmvBrand.OTHER -> null
         }
 

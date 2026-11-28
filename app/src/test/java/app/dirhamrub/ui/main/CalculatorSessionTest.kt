@@ -200,4 +200,46 @@ class CalculatorSessionTest {
         }
     }
 
+    @Test fun onboardingWritesMarkerWalletAndPriceTogether() = runTest {
+        val card = BankCard("a", "USD", Currency.USD, 0)
+        withWallet(Wallet(cards = emptyList())) { vm, settings ->
+            settings.beforeUpdate = { throw IOException("disk full") }
+            assertFalse(vm.finishOnboarding(card, BigDecimal("125")))
+            assertFalse(vm.state.value.onboardingDone)
+            assertTrue(vm.state.value.wallet.cards.isEmpty())
+            settings.beforeUpdate = {}
+            assertTrue(vm.finishOnboarding(card, BigDecimal("125")))
+            val restored = WalletRepository(settings, MemoryPreferences(), MemoryPreferences()).load()
+            assertTrue(restored.onboardingDone)
+            assertEquals(card, restored.wallet.cards.single())
+            assertEquals("125", restored.expression.serialize())
+        }
+    }
+
+    @Test fun migratesLegacyCardInputAtTheSelectedCardRate() = runTest {
+        val day = LocalDate.of(2026, 11, 21)
+        val card = BankCard("usd", "USD", Currency.USD, 0,
+            purchases = listOf(PurchaseReceipt(Currency.AED, BigDecimal("10"), BigDecimal("40"), day)))
+        val wallet = Wallet(cards = listOf(card), spend = Currency.AED, selectedId = card.id)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val settings = MemoryPreferences(preferencesOf(
+            stringPreferencesKey("wallet") to WalletCodec.encode(wallet),
+            stringPreferencesKey("active_line") to Line.CARD.name,
+            stringPreferencesKey("expression") to "20",
+            stringPreferencesKey("settings_rates_update") to RatesUpdate.MANUAL.name,
+        ))
+        val official = OfficialRates(day, mapOf(Currency.USD to BigDecimal("85"), Currency.AED to BigDecimal("22")))
+        val market = MemoryPreferences(preferencesOf(stringPreferencesKey("official_rates") to WalletCodec.encodeRates(official)))
+        val store = ViewModelStore()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repository = WalletRepository(settings, MemoryPreferences(), market, dispatcher)
+            val vm = MainViewModel(repository, guideDispatcher = dispatcher, calculationDispatcher = dispatcher, sources = Offline)
+            store.put("vm", vm)
+            runCurrent()
+            assertEquals(Line.SPEND, vm.state.value.active)
+            assertEquals("80", vm.state.value.expression.serialize())
+            assertEquals("80", repository.load().expression.serialize())
+        } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
+    }
 }

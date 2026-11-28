@@ -39,11 +39,11 @@ object CbrClient {
      * в архиве зеркала выходных нет — пробуем на день-три раньше.
      */
     suspend fun fetchOn(date: LocalDate): OfficialRates? = withContext(Dispatchers.IO) {
-        xml("$XML_URL?date_req=${date.format(CBR_DATE)}")?.takeIf { it.date in date.minusDays(7)..date }
+        xml("$XML_URL?date_req=${date.format(CBR_DATE)}")?.takeIf { it.date <= date }
             ?: (0L..3L).firstNotNullOfOrNull { back ->
                 val d = date.minusDays(back)
                 json(ARCHIVE_URL.format(d.year, d.monthValue, d.dayOfMonth))
-                    ?.takeIf { it.date in date.minusDays(7)..date }
+                    ?.takeIf { it.date <= date }
             }
     }
 

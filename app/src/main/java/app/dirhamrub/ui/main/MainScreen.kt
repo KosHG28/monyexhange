@@ -207,7 +207,8 @@ fun MainScreen(
             .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)),
     ) {
       val short = maxHeight.value < SHORT_SCREEN_DP
-      val tight = maxHeight < 570.dp || LocalDensity.current.fontScale >= 1.3f
+      val compactWindow = maxHeight < 570.dp
+      val tight = compactWindow || LocalDensity.current.fontScale >= 1.3f
       val keyHeightLimit = ((maxHeight * 0.55f - 38.dp) / 5).coerceAtLeast(24.dp)
       val priceBlock: @Composable () -> Unit = {
         Column(Modifier.padding(horizontal = 16.dp)) {
@@ -215,7 +216,7 @@ fun MainScreen(
                 countryOffer != null -> CountryBanner(countryOffer, onCountry)
                 tileOffer -> TileBanner(onTileOffer)
             }
-            Hero(state, short, compactAdd, animateChanges, onSelectLine)
+            Hero(state, short, compactWindow, compactAdd, animateChanges, onSelectLine)
             PriceField(state, animateChanges)
             val hint = when (state.inputLimit) {
                 InputLimit.WHOLE -> stringResource(R.string.key_limit_whole)
@@ -404,7 +405,14 @@ private fun approxNow(state: MainUiState): Boolean =
  * Длинное число уменьшает шрифт, чтобы остаться в одну строку. Касание — ввод в рублях (и обратно).
  */
 @Composable
-private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, animateChanges: Boolean, onSelectLine: (Line) -> Unit) {
+private fun Hero(
+    state: MainUiState,
+    short: Boolean,
+    compact: Boolean,
+    airy: Boolean,
+    animateChanges: Boolean,
+    onSelectLine: (Line) -> Unit,
+) {
     val colors = AppTheme.colors
     val homeInput = state.active == Line.HOME
     val currency = if (homeInput) state.wallet.spend else state.wallet.home
@@ -448,7 +456,14 @@ private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, animateChang
             copied = false
         }
     }
-    val maxSize = if (short) 72f else 92f
+    val maxSize = when {
+        compact -> 48f
+        short -> 72f
+        else -> 92f
+    }
+    val height = if (compact) 70.dp else {
+        (if (short) 104.dp else 136.dp) + if (airy) (if (short) 8.dp else 18.dp) else 0.dp
+    }
     // Сумма сменилась — цифры на миг «наливаются»: становятся плотнее и возвращаются к тонким.
     val pour = remember { Animatable(0f) }
     var previousNumber by remember { mutableStateOf<String?>(null) }
@@ -467,7 +482,7 @@ private fun Hero(state: MainUiState, short: Boolean, airy: Boolean, animateChang
     Box(
         Modifier
             .fillMaxWidth()
-            .height((if (short) 104.dp else 136.dp) + if (airy) (if (short) 8.dp else 18.dp) else 0.dp)
+            .height(height)
             .tripClip(RoundedCornerShape(20.dp))
             .combinedClickable(role = Role.Button, onClickLabel = switchLabel, onLongClickLabel = copyLabel, onLongClick = copy,
                 onClick = { onSelectLine(if (homeInput) Line.SPEND else Line.HOME) })

@@ -127,6 +127,12 @@ def atm_empty():
     assert not any(value.startswith("✓ По этому чеку") for node in nodes() for value in labels(node))
 
 
+def atm_saved():
+    find("✓ Банкомат", selected=True, scroll=True)
+    field("Сняли", "12000")
+    field("Списали с карты", "8000")
+
+
 def open_saved_cash(label):
     start("money", seed=False)
     tap(label)
@@ -169,8 +175,13 @@ enter("Получил", "15000")
 # Re-tapping the current source used to replace the selected USD with the home currency.
 tap("✓ Обменник", scroll=True)
 exchange_saved()
+tap("Сохранить")
+find("Наличные JPY")
+open_saved_cash("Наличные JPY")
+exchange_saved()
 tap("Банкомат")
 atm_empty()
+print("USD 100 → JPY 15000 kept USD after reopening; ATM stayed empty.", flush=True)
 enter("Сняли", "12000")
 enter("Списали с карты", "8000")
 tap("Обменник", scroll=True)
@@ -191,7 +202,7 @@ with TemporaryDirectory() as temp:
     record_preview_tabs()
     exchange_saved()
     tap("Банкомат")
-    atm_empty()
+    atm_saved()
     capture(atm_png)
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-i", str(exchange_png), "-i", str(atm_png),
@@ -200,12 +211,14 @@ with TemporaryDirectory() as temp:
         check=True, timeout=25,
     )
 
-# Saving after viewing the empty tab must keep the exchange and its original source.
+# Saving from the ATM tab keeps both explicitly entered receipts.
 tap("Сохранить")
 find("Наличные JPY")
 open_saved_cash("Наличные JPY")
 exchange_saved()
-print("USD 100 → JPY 15000 survived source switching, saving and two restarts.", flush=True)
+tap("Банкомат")
+atm_saved()
+print("Both entered exchange and ATM receipts remained independent after save and reopen.", flush=True)
 
 # Existing ATM receipts must keep the inverse separation, including after saving the empty exchange tab.
 open_saved_cash("Наличные THB")

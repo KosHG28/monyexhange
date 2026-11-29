@@ -258,3 +258,13 @@ finally:
         adb("shell", "settings", "delete", "system", "font_scale")
     else:
         adb("shell", "settings", "put", "system", "font_scale", old_font_scale)
+
+
+# Persist the setting at tap time even if the user leaves before the indicator settles.
+start("settings", seed=False)
+x, y = center(find("Без анимаций", scroll=True))
+adb("shell", f"input tap {x} {y} && input keyevent KEYCODE_BACK")
+find("7")
+start("settings", seed=False)
+find("Без анимаций", scroll=True, selected=True)
+print("Motion preference survived immediate Back and a fresh start.", flush=True)

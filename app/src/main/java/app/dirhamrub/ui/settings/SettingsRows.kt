@@ -119,6 +119,7 @@ internal fun ChoiceRow(
     options: List<String>,
     selected: Int,
     onIndicatorSettled: ((Int) -> Unit)? = null,
+    finishMotionToggle: Boolean = false,
     onSelect: (Int) -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -133,6 +134,7 @@ internal fun ChoiceRow(
             textStyle = type.caption.copy(fontSize = 13.sp),
             showCheck = false,
             onIndicatorSettled = onIndicatorSettled,
+            finishMotionToggle = finishMotionToggle,
         )
     }
 }

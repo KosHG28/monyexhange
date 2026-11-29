@@ -50,11 +50,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
@@ -391,26 +389,19 @@ private fun LookSection(state: MainUiState, actions: SettingsActions) {
         val motion = state.settings.motion
         val reduced = LocalReduceMotion.current
         var animateIndicatorTo by remember { mutableStateOf<MotionMode?>(null) }
-        LaunchedEffect(animateIndicatorTo) {
-            if (animateIndicatorTo != null) {
-                delay(500)
-                animateIndicatorTo = null
-            }
-        }
-        CompositionLocalProvider(LocalReduceMotion provides (reduced && animateIndicatorTo == null)) {
-            ChoiceRow(
-                stringResource(R.string.settings_motion),
-                listOf(stringResource(R.string.settings_as_system), stringResource(R.string.settings_motion_off)),
-                motions.indexOf(motion),
-                onIndicatorSettled = { index ->
-                    if (animateIndicatorTo == motions[index]) animateIndicatorTo = null
-                },
-            ) { index ->
-                val next = motions[index]
-                if (next != motion) {
-                    animateIndicatorTo = next.takeIf { !reduced && next == MotionMode.OFF }
-                    actions.onMotion(next)
-                }
+        ChoiceRow(
+            stringResource(R.string.settings_motion),
+            listOf(stringResource(R.string.settings_as_system), stringResource(R.string.settings_motion_off)),
+            motions.indexOf(motion),
+            onIndicatorSettled = { index ->
+                if (animateIndicatorTo == motions[index]) animateIndicatorTo = null
+            },
+            finishMotionToggle = motion == animateIndicatorTo,
+        ) { index ->
+            val next = motions[index]
+            if (next != motion) {
+                animateIndicatorTo = next.takeIf { !reduced && next == MotionMode.OFF }
+                actions.onMotion(next)
             }
         }
         Divider()

@@ -1,8 +1,8 @@
 package app.dirhamrub.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.animateRectAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +16,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -25,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -44,8 +47,13 @@ import androidx.compose.ui.unit.dp
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.LocalReduceMotion
+import kotlinx.coroutines.withContext
 
 private val DefaultIndicatorAnimation = spring<Rect>(dampingRatio = 0.78f, stiffness = 420f)
+
+private object IndicatorDurationScale : MotionDurationScale {
+    override val scaleFactor = 1f
+}
 
 /** Единая подложка перемещается между измеренными позициями, в том числе между рядами чипов. */
 @Composable
@@ -55,28 +63,36 @@ internal fun SlidingSelection(
     modifier: Modifier = Modifier,
     corner: Dp = 50.dp,
     onIndicatorSettled: ((Int) -> Unit)? = null,
+    finishMotionToggle: Boolean = false,
     indicatorAnimation: FiniteAnimationSpec<Rect> = DefaultIndicatorAnimation,
     content: @Composable SlidingSelectionScope.() -> Unit,
 ) {
     val positions = remember { mutableStateMapOf<Int, Rect>() }
     var origin by remember { mutableStateOf(Offset.Zero) }
     val target = positions[selected]?.translate(-origin)
-    val reduced = LocalReduceMotion.current
-    val indicator = if (target != null) {
-        animateRectAsState(
-            target,
-            if (reduced) snap() else indicatorAnimation,
-            label = "segment",
-            finishedListener = onIndicatorSettled?.let { onSettled ->
-                { bounds -> if (bounds == target) onSettled(selected) }
-            },
-        )
-    } else null
-    val moving by remember(indicator, target) { derivedStateOf { indicator?.value != target } }
+    val reduced = LocalReduceMotion.current && !finishMotionToggle
+    val animation = remember { Animatable(Rect.Zero, Rect.VectorConverter, label = "segment") }
+    var placed by remember { mutableStateOf(false) }
+    val settled by rememberUpdatedState(onIndicatorSettled)
+    LaunchedEffect(target, reduced, finishMotionToggle, indicatorAnimation) {
+        if (target == null) return@LaunchedEffect
+        if (!placed || reduced) {
+            animation.snapTo(target)
+        } else if (finishMotionToggle) {
+            // This one indicator can finish while the window immediately switches to zero duration.
+            withContext(IndicatorDurationScale) { animation.animateTo(target, indicatorAnimation) }
+        } else {
+            animation.animateTo(target, indicatorAnimation)
+        }
+        placed = true
+        settled?.invoke(selected)
+    }
+    val indicator = animation.asState()
+    val moving by remember(target) { derivedStateOf { placed && target != null && animation.value != target } }
     HighFrameRate(!reduced && moving)
     Box(modifier.selectableGroup()) {
         Box(Modifier.onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {
-            val bounds = indicator?.value ?: return@drawBehind
+            val bounds = indicator.value
             if (bounds.width > 0f && bounds.height > 0f) {
                 val radius = minOf(corner.toPx(), bounds.width / 2f, bounds.height / 2f)
                 drawRoundRect(color, bounds.topLeft, bounds.size, CornerRadius(radius))
@@ -118,13 +134,15 @@ fun ButtonGroup(
     indicatorText: Color = AppTheme.colors.onAccent,
     showCheck: Boolean = true,
     onIndicatorSettled: ((Int) -> Unit)? = null,
+    finishMotionToggle: Boolean = false,
     indicatorAnimation: FiniteAnimationSpec<Rect> = DefaultIndicatorAnimation,
 ) {
     val colors = AppTheme.colors
     val shape = RoundedCornerShape(14.dp)
     SlidingSelection(
         selected, indicatorColor, modifier.fillMaxWidth().clip(shape).background(trackColor).padding(3.dp),
-        corner = 11.dp, onIndicatorSettled = onIndicatorSettled, indicatorAnimation = indicatorAnimation,
+        corner = 11.dp, onIndicatorSettled = onIndicatorSettled, finishMotionToggle = finishMotionToggle,
+        indicatorAnimation = indicatorAnimation,
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             options.forEachIndexed { index, label ->

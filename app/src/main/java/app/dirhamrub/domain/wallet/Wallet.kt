@@ -120,8 +120,7 @@ data class BankCard(
         get() {
             val last = latestTransfer ?: return null
             if (transferMode != TransferMode.AVERAGE) return last
-            val stored = listOfNotNull(transfer) + history
-            val same = stored.filter { it.isValid && it.sentCurrency == last.sentCurrency && it.fromCard == last.fromCard }
+            val same = transfersMatching(last)
             if (same.size < 2) return last
             val sent = same.fold(java.math.BigDecimal.ZERO) { acc, t -> acc.add(t.sent) }
             val got = same.fold(java.math.BigDecimal.ZERO) { acc, t -> acc.add(t.got) }
@@ -136,6 +135,14 @@ data class BankCard(
                 sent = sent, got = got, boughtAt = bought, boughtIn = bought?.let { boughtIn },
                 sourceRateEstimated = same.any { it.sourceRateEstimated },
             )
+        }
+
+    val averageTransferCount: Int
+        get() = latestTransfer?.let { transfersMatching(it).size } ?: 0
+
+    private fun transfersMatching(last: TransferReceipt): List<TransferReceipt> =
+        (listOfNotNull(transfer) + history).filter {
+            it.isValid && it.sentCurrency == last.sentCurrency && it.fromCard == last.fromCard
         }
 
     /** Записать новое пополнение: прежнее уходит в историю (не больше [HISTORY_MAX]). */

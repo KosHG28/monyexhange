@@ -271,7 +271,11 @@ private fun RatesSection(state: MainUiState, actions: SettingsActions) {
             actions.onWifiOnly,
         )
         ScreenAction(
-            label = stringResource(if (state.ratesRefreshing) R.string.settings_loading_button else R.string.settings_refresh),
+            label = stringResource(when {
+                state.archiveLoading -> R.string.settings_loading_archive
+                state.ratesRefreshing -> R.string.settings_loading_button
+                else -> R.string.settings_refresh
+            }),
             onClick = actions.onRefresh,
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
             loading = state.ratesRefreshing,

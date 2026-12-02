@@ -179,6 +179,7 @@ internal fun TransferHistory(
     mode: TransferMode,
     cardSymbol: String,
     average: TransferReceipt?,
+    averageCount: Int,
     canAddNew: Boolean,
     /** «+ Новое пополнение» у карты, «+ Новый обмен» у наличных. */
     newLabel: String,
@@ -203,12 +204,12 @@ internal fun TransferHistory(
             indicatorText = colors.accent,
             showCheck = false,
         )
-        if (average != null) {
+        if (average != null && averageCount > 1) {
             ReceiptRate(
                 stringResource(
                     R.string.transfer_average,
                     Numbers.transferRate(average.got.divide(average.sent, MC), cardSymbol, average.sentCurrency.receiptMark),
-                    history.size + 1,
+                    averageCount,
                 ),
                 whole = true,
             )

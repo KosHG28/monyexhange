@@ -12,7 +12,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -144,10 +143,10 @@ internal fun Modifier.cardReflection(
     tilt: State<Offset>,
     sweep: State<Float>?,
     radius: Dp,
-): Modifier = key(style.ink) {
+): Modifier {
     val start by animateColorAsState(style.start, motion(240), label = "cardSurfaceStart")
     val end by animateColorAsState(style.end, motion(240), label = "cardSurfaceEnd")
-    drawWithCache {
+    return drawWithCache {
         val background = Brush.linearGradient(listOf(start, end))
         val finish = cardMaterialLayer(material, radius, tilt, sweep, lightCard = style.isLightCard())
         onDrawBehind {

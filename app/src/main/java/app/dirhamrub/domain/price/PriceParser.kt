@@ -2,6 +2,7 @@ package app.dirhamrub.domain.price
 
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.NumberStyle
+import app.dirhamrub.domain.normalizeOcrNumbers
 import java.math.BigDecimal
 import kotlin.math.max
 
@@ -46,6 +47,7 @@ class PriceCurrency(
     internal val number: Regex = run {
         val f = "\\d{1,$decimals}"
         val alternatives = buildList {
+            add("\\d{1,3}(?:[\\u00A0\\u202F\\u2009\\u2007]\\d{3})+(?:[.,]$f)?")
             // У трёхзначных динаров цены маленькие, а «1,250» и «1.250» — это 1,25: разрядов не ищем.
             if (decimals < 3) {
                 if (indian) add("\\d{1,2}(?:,\\d{2})+,\\d{3}(?:\\.$f)?")
@@ -333,6 +335,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
     /** «1,299.00» → 1299.00, «49,95» → 49.95, «379» → 379; при [PriceCurrency.dotThousands] «1.299,90» → 1299.90. */
     private fun parseNumber(text: String): BigDecimal? {
         val normalized = when {
+            text.any { it in OCR_GROUP_SPACES } -> text.filterNot { it in OCR_GROUP_SPACES }.replace(',', '.')
             currency.decimals == 3 -> text.replace(',', '.')
             currency.dotThousands && DOT_THOUSANDS.matches(text) -> text.replace(".", "").replace(',', '.')
             THOUSANDS.matches(text) -> text.replace(",", "")
@@ -368,10 +371,19 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     /** Склеивает соседние слова одной строки, если это части одного числа. */
     private fun glueFragments(words: List<OcrWord>): List<OcrWord> {
-        if (words.size < 2) return words
+        fun normalize(word: OcrWord): OcrWord {
+            val text = word.text.normalizeOcrNumbers()
+            return if (text === word.text) word else word.copy(text = text)
+        }
+        if (words.size < 2) {
+            val word = words.singleOrNull() ?: return words
+            val normalized = normalize(word)
+            return if (word === normalized) words else listOf(normalized)
+        }
         val sorted = words.sortedBy { it.box.left }
         val out = ArrayList<OcrWord>(sorted.size)
-        for (w in sorted) {
+        for (word in sorted) {
+            val w = normalize(word)
             val prev = out.lastOrNull()
             if (prev != null) {
                 val h = max(prev.box.height, w.box.height)
@@ -482,6 +494,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
     }
 
     companion object {
+        private const val OCR_GROUP_SPACES = "\u00A0\u202F\u2009\u2007"
         private const val NARROW_CHARS = ".,:;'’ |!iIlj"
         private const val WIDE_CHARS = "MWmw"
         private const val TALL_TEXT = 0.75f

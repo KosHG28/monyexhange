@@ -107,7 +107,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     /** Цены, у которых нужны цвета ценника (фоновый поток анализатора). */
     fun sampleTargets(generation: Long): List<SampleTarget> = synchronized(this) {
-        if (!embedded || paused || generation != photoGeneration) return emptyList()
+        if (!embedded || paused || homePerUnit == null || generation != photoGeneration) return emptyList()
         lastTracked.filter { it.confident }.mapNotNull { t ->
             val e = t.extent
             if (t.angle == 0f) {

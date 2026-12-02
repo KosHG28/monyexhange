@@ -125,6 +125,7 @@ import app.dirhamrub.domain.wallet.ManualRate
 import app.dirhamrub.domain.wallet.OfficialRates
 import app.dirhamrub.domain.wallet.RateBasis
 import app.dirhamrub.domain.wallet.RateEngine
+import app.dirhamrub.ui.camera.recoverOcr
 import app.dirhamrub.domain.wallet.BankImport
 import app.dirhamrub.domain.wallet.ScannedReceipt
 import app.dirhamrub.domain.wallet.TransferMode
@@ -357,16 +358,16 @@ fun CardEditorScreen(
         scan = ScanResult.Reading
         val cardCurrency = currency
         scope.launch {
-            val receipt = readBankScreenshot(context.applicationContext, uri)
-            val candidates = withContext(Dispatchers.Default) {
-                receipt?.let { BankImport.candidates(it.lines, cardCurrency) }.orEmpty()
+            val receipt = recoverOcr("BankImport") { readBankScreenshot(context.applicationContext, uri) }
+            val candidates = receipt?.let {
+                withContext(Dispatchers.Default) { recoverOcr("BankImport") { BankImport.candidates(it.lines, cardCurrency) } }
             }
             scan = when {
-                receipt == null || (pro && receipt.draftUri == null) -> ScanResult.ReadError
+                receipt == null || candidates == null || (pro && receipt.draftUri == null) -> ScanResult.ReadError
                 candidates.isEmpty() -> ScanResult.NotFound
                 else -> null
             }
-            if (receipt != null && scan == null) bankReview = BankReview(receipt.draftUri, receipt, candidates, cardCurrency)
+            if (receipt != null && candidates != null && scan == null) bankReview = BankReview(receipt.draftUri, receipt, candidates, cardCurrency)
             else haptics.play(Haptic.REJECT)
         }
     }
@@ -884,7 +885,8 @@ fun CardEditorScreen(
                             history = records,
                             mode = transferMode,
                             cardSymbol = currency.receiptMark,
-                            average = draft.effectiveTransfer?.takeIf { records.isNotEmpty() && transferMode == TransferMode.AVERAGE },
+                            average = draft.effectiveTransfer.takeIf { transferMode == TransferMode.AVERAGE },
+                            averageCount = if (transferMode == TransferMode.AVERAGE) draft.averageTransferCount else 0,
                             canAddNew = draft.transfer != null && (!cash || !atm || atmSources.isNotEmpty()),
                             newLabel = stringResource(when {
                                 !cash -> R.string.transfer_new

@@ -9,6 +9,7 @@ import java.nio.charset.Charset
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Курсы ЦБ РФ на сегодня (и на дату неделю назад): официальный XML (`cbr.ru`, кодировка windows-1251)
@@ -42,7 +43,7 @@ object CbrClient {
         xml("$XML_URL?date_req=${date.format(CBR_DATE)}")?.takeIf { it.date <= date }
             ?: (0L..3L).firstNotNullOfOrNull { back ->
                 val d = date.minusDays(back)
-                json(ARCHIVE_URL.format(d.year, d.monthValue, d.dayOfMonth))
+                json(ARCHIVE_URL.format(Locale.ROOT, d.year, d.monthValue, d.dayOfMonth))
                     ?.takeIf { it.date <= date }
             }
     }

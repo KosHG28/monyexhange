@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.zIndex
 import app.dirhamrub.ui.theme.payRowSurface
@@ -274,9 +275,11 @@ fun MainScreen(
                 val dailyTrend = remember(state.official, state.unionPay, state.previousUnionPay, wallet.spend, wallet.home) {
                     state.official?.dailyTrend(wallet.spend, wallet.home, state.unionPay, state.previousUnionPay)
                 }
+                val weeklyTrend = remember(state.reference, state.officialWeekAgo, state.unionPay,
+                    state.unionPayWeekAgo, wallet.spend, wallet.home, quote.viaUnionPay) { weeklyChange(state) }
                 CbrLine(
                     quote.official, dailyTrend,
-                    weeklyChange(state),
+                    weeklyTrend,
                     wallet.spend, wallet.home, quote.viaUnionPay,
                     if (quote.viaUnionPay) state.unionPayLoading else state.ratesLoading,
                     if (quote.viaUnionPay) state.unionPayFailed else state.ratesFailed,
@@ -645,6 +648,8 @@ private fun PayList(
     val byId = remember(cards) { cards.associateBy { it.id } }
     val drag = remember(ids, state.wallet.spend) { PaymentDrag(ids) }
     val movable = ids.size > 1
+    val reduceDrag = LocalReduceMotion.current || !animateChanges
+    HighFrameRate(!reduceDrag && drag.settling)
     val gesture = Modifier.paymentDragGesture(drag, scroll, movable, onReorder)
     val editLabel = stringResource(R.string.card_edit_a11y)
     val up = stringResource(R.string.payment_move_up)
@@ -674,35 +679,52 @@ private fun PayList(
                 if (ordinal > 0) add(CustomAccessibilityAction(up) { onReorder(displayed.moved(ordinal, ordinal - 1)); true })
                 if (ordinal < displayed.lastIndex) add(CustomAccessibilityAction(down) { onReorder(displayed.moved(ordinal, ordinal + 1)); true })
             }
-            key(id) { Box(
-                Modifier.zIndex(if (drag.dragged == id) 2f else if (selected) 1f else 0f)
-                    .paymentDragSlot(drag, id),
-            ) { PayRow(
-                state = state,
-                card = card,
-                q = q,
-                best = best,
-                selected = selected,
-                dragged = drag.dragged == id,
-                animateChanges = animateChanges,
-                entranceIndex = index,
-                paymentAmount = q?.let { amountFor(it.homePerUnit) },
-                bestRounded = bestAmount,
-                modifier = Modifier.graphicsLayer { translationY = drag.translationOf(id) },
-                actions = actions,
-                onClick = {
-                    if (selected) {
-                        onEdit(card)
-                    } else {
-                        haptics.play(Haptic.SELECT)
-                        onSelect(card.id)
-                    }
-                },
-                onLongClick = if (movable) null else ({
-                    haptics.play(Haptic.TICK)
-                    onEdit(card)
-                }),
-            ) } }
+            key(id) {
+                Box(
+                    Modifier.zIndex(if (drag.dragged == id) 2f else if (selected) 1f else 0f)
+                        .paymentDragSlot(drag, id),
+                ) {
+                    val held = drag.dragged == id
+                    val animatePosition = !reduceDrag && drag.dragged != null && !held
+                    val offset = if (animatePosition) drag.siblingOffset(id) else 0f
+                    val animatedOffset = animateFloatAsState(
+                        offset, if (animatePosition) tween(150, easing = FastOutSlowInEasing) else snap(),
+                        label = "paymentReorder",
+                    )
+                    PayRow(
+                        state = state,
+                        card = card,
+                        q = q,
+                        best = best,
+                        selected = selected,
+                        dragged = held && !drag.settling,
+                        animateChanges = animateChanges,
+                        entranceIndex = index,
+                        paymentAmount = q?.let { amountFor(it.homePerUnit) },
+                        bestRounded = bestAmount,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = when {
+                                held -> drag.translationOf(id)
+                                animatePosition -> animatedOffset.value - drag.siblingOffset(id)
+                                else -> 0f
+                            }
+                        },
+                        actions = actions,
+                        onClick = {
+                            if (selected) {
+                                onEdit(card)
+                            } else {
+                                haptics.play(Haptic.SELECT)
+                                onSelect(card.id)
+                            }
+                        },
+                        onLongClick = if (movable) null else ({
+                            haptics.play(Haptic.TICK)
+                            onEdit(card)
+                        }),
+                    )
+                }
+            }
         }
     }
 }

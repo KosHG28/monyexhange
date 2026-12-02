@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,6 +96,7 @@ data class MainUiState(
     /** Курсы ЦБ неделю назад — для стрелки «за неделю». */
     val officialWeekAgo: OfficialRates? = null,
     val ratesLoading: Boolean = false,
+    val archiveLoading: Boolean = false,
     val ratesFailed: Boolean = false,
     val active: Line = Line.SPEND,
     val expression: Expression = Expression(),
@@ -128,7 +130,7 @@ data class MainUiState(
     /** Справочные курсы: ЦБ, а валюты без ЦБ — по UnionPay к доллару и ЦБ доллара (они в [OfficialRates.derived]). */
     val reference: OfficialRates? by lazy { pricing.reference(official, unionPay) }
 
-    val ratesRefreshing: Boolean get() = ratesLoading || unionPayLoading
+    val ratesRefreshing: Boolean get() = ratesLoading || unionPayLoading || archiveLoading
 
     val quote: WalletQuote by lazy { pricing.quote(wallet, reference, unionPay, ratesHistory) }
     /** Чем считаем: выбранный вручную способ, а без ручного выбора — самый выгодный ([Wallet.pick]). */
@@ -459,7 +461,7 @@ class MainViewModel(
         val now = System.currentTimeMillis()
         val update = s.settings.ratesUpdate
         val upAt = if (s.unionPay == null) 0L else s.unionPayFetchedAt
-        if (RatesPolicy.due(update, trigger, upAt, now)) refreshUnionPay(loadArchive = manual)
+        val unionPayJob = if (RatesPolicy.due(update, trigger, upAt, now)) refreshUnionPay() else null
         if (s.ratesLoading) return
         val cbrAt = if (s.official == null) 0L else s.officialFetchedAt
         if (!RatesPolicy.due(update, trigger, cbrAt, now)) return
@@ -486,21 +488,31 @@ class MainViewModel(
                 _state.update { it.copy(ratesFailed = true) }
             } finally { _state.update { it.copy(ratesLoading = false) } }
             if (manual) {
-                refreshOfficialPrevious()
-                refreshWeekAgo()
-                refreshUnionPayWeekAgo()
-                refreshReceiptRates()
+                _state.update { it.copy(archiveLoading = true) }
+                try {
+                    listOfNotNull(
+                        refreshOfficialPrevious(),
+                        refreshWeekAgo(),
+                        refreshReceiptRates(),
+                        launch {
+                            unionPayJob?.join()
+                            refreshUnionPayWeekAgo()?.join()
+                        },
+                    ).joinAll()
+                } finally {
+                    _state.update { it.copy(archiveLoading = false) }
+                }
             }
         }
     }
 
     private var previousLoading = false
 
-    private fun refreshOfficialPrevious() {
-        val current = _state.value.official ?: return
-        if (current.previousRubPerUnit.isNotEmpty() || previousLoading) return
+    private fun refreshOfficialPrevious(): Job? {
+        val current = _state.value.official ?: return null
+        if (current.previousRubPerUnit.isNotEmpty() || previousLoading) return null
         previousLoading = true
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 val previous = sources.onDate(current.date.minusDays(1))
                     ?.takeIf { it.date.isBefore(current.date) } ?: return@launch
@@ -549,10 +561,10 @@ class MainViewModel(
         }
     }
 
-    private fun refreshUnionPay(loadArchive: Boolean) {
-        if (_state.value.unionPayLoading) return
+    private fun refreshUnionPay(): Job? {
+        if (_state.value.unionPayLoading) return null
         _state.update { it.copy(unionPayLoading = true, unionPayFailed = false) }
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 val rates = sources.unionPay()
                 val current = _state.value
@@ -566,7 +578,6 @@ class MainViewModel(
                     val at = System.currentTimeMillis()
                     repository.saveUnionPay(rates, at, previous)
                     publishMarket { it.copy(unionPay = rates, previousUnionPay = previous, unionPayFetchedAt = at) }
-                    if (loadArchive) refreshUnionPayWeekAgo()
                 } else {
                     _state.update { it.copy(unionPayFailed = true) }
                 }
@@ -620,16 +631,15 @@ class MainViewModel(
     }
 
     /** Load the exchange tables required by the current receipts. */
-    private fun refreshReceiptRates() {
+    private fun refreshReceiptRates(): Job? {
         val s = _state.value
-        if (s.official == null) return
+        if (s.official == null) return null
         val relevant = receiptDates(s)
         val missing = relevant.filter { it !in s.ratesHistory && it !in historyLoading }
-        if (missing.isEmpty()) return
+        if (missing.isEmpty()) return null
         historyLoading += missing
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
-                val updates = mutableMapOf<LocalDate, OfficialRates>()
                 for (batch in missing.chunked(HISTORY_BATCH)) {
                     val loaded = coroutineScope {
                         batch.map { day ->
@@ -645,18 +655,18 @@ class MainViewModel(
                             }
                         }.awaitAll().filterNotNull()
                     }
-                    updates.putAll(loaded)
-                }
-                if (updates.isNotEmpty()) historyWrites.withLock {
-                    val previous = _state.value.ratesHistory
-                    val needed = receiptDates(_state.value).toSet()
-                    val recent = (previous + updates).entries
-                        .sortedWith(compareByDescending<Map.Entry<LocalDate, OfficialRates>> { it.key in needed }
-                            .thenByDescending { it.key }).take(HISTORY_MAX)
-                    val history = recent.associate { it.key to it.value }
-                    if (history != previous) {
-                        repository.saveRatesHistory(history)
-                        _state.update { it.copy(ratesHistory = history) }
+                    if (loaded.isEmpty()) continue
+                    historyWrites.withLock {
+                        val previous = _state.value.ratesHistory
+                        val needed = receiptDates(_state.value).toSet()
+                        val recent = (previous + loaded).entries
+                            .sortedWith(compareByDescending<Map.Entry<LocalDate, OfficialRates>> { it.key in needed }
+                                .thenByDescending { it.key }).take(HISTORY_MAX)
+                        val history = recent.associate { it.key to it.value }
+                        if (history != previous) {
+                            repository.saveRatesHistory(history)
+                            _state.update { it.copy(ratesHistory = history) }
+                        }
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
@@ -678,14 +688,14 @@ class MainViewModel(
 
     private var unionPayWeekLoading = false
 
-    private fun refreshUnionPayWeekAgo() {
+    private fun refreshUnionPayWeekAgo(): Job? {
         val current = _state.value
-        val target = current.unionPay?.date?.minusDays(WEEK_DAYS) ?: return
+        val target = current.unionPay?.date?.minusDays(WEEK_DAYS) ?: return null
         // The second UnionPay download is useful only if the reference uses UnionPay.
         if (!current.quote.viaUnionPay || unionPayWeekLoading ||
-            current.unionPayWeekAgo?.date?.let { it in target.minusDays(WEEK_SLACK_DAYS)..target } == true) return
+            current.unionPayWeekAgo?.date?.let { it in target.minusDays(WEEK_SLACK_DAYS)..target } == true) return null
         unionPayWeekLoading = true
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 val archive = sources.unionPayOn(target)?.takeIf { it.date in target.minusDays(WEEK_SLACK_DAYS)..target }
                     ?: return@launch
@@ -702,15 +712,15 @@ class MainViewModel(
     private var weekLoading = false
 
     /** Курсы неделю назад для стрелки тренда: качаем, только если их нет или они не за ту неделю. */
-    private fun refreshWeekAgo() {
+    private fun refreshWeekAgo(): Job? {
         val s = _state.value
-        val official = s.official ?: return
+        val official = s.official ?: return null
         val target = official.date.minusDays(WEEK_DAYS)
         val have = s.officialWeekAgo?.date
         val fits = have != null && !have.isBefore(target.minusDays(WEEK_SLACK_DAYS)) && !have.isAfter(target.plusDays(WEEK_SLACK_DAYS))
-        if (weekLoading || fits) return
+        if (weekLoading || fits) return null
         weekLoading = true
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 val rates = sources.onDate(target)
                 if (rates != null && _state.value.official?.date?.minusDays(WEEK_DAYS) == target) {

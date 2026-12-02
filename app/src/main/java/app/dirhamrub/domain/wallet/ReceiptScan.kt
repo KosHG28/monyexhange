@@ -1,5 +1,6 @@
 package app.dirhamrub.domain.wallet
 
+import app.dirhamrub.domain.normalizeOcrNumbers
 import java.math.BigDecimal
 
 /** Сумма с валютой, найденная в тексте. */
@@ -67,7 +68,8 @@ object ReceiptScanner {
 
     private val bareYen = Regex("(?<![A-Za-z])[¥￥](?![A-Za-z])")
 
-    private fun lineAmounts(line: String): List<Money> {
+    private fun lineAmounts(raw: String): List<Money> {
+        val line = raw.normalizeOcrNumbers()
         if (SKIP.containsMatchIn(line)) return emptyList()
         return NUMBER.findAll(line).mapNotNull { money(line, it) }.toList()
     }

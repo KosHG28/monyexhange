@@ -114,16 +114,21 @@ fun FullScreen(
         val contentLayer = if (flight == null) Modifier else Modifier.graphicsLayer {
             alpha = if (flight.fallback) 1f else flight.contentAlpha
         }
-        val blockInput = flight != null && !flight.settled && !flight.fallback
+        val blockInput = flight != null && (!flight.settled || closing.value)
         val inputSemantics = if (blockInput) Modifier.clearAndSetSemantics { } else Modifier
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().then(backdropLayer).background(background), content = backdrop)
-            Box(Modifier.fillMaxSize().then(contentLayer).then(inputSemantics).windowInsetsPadding(WindowInsets.safeDrawing)) {
-                scope.content()
+            val fallbackSlide = if (flight?.fallback == true) Modifier.graphicsLayer {
+                translationY = size.height * (1f - flight.progress.value)
+            } else Modifier
+            Box(Modifier.fillMaxSize().then(fallbackSlide)) {
+                Box(Modifier.fillMaxSize().then(backdropLayer).background(background), content = backdrop)
+                Box(Modifier.fillMaxSize().then(contentLayer).then(inputSemantics).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    scope.content()
+                }
             }
             if (blockInput) {
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    alpha = if (flight.movingTarget == null) 0.10f else 0f
+                    alpha = if (flight.movingTarget == null && !flight.fallback && !closing.value) 0.10f else 0f
                 }.background(background).pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
@@ -158,6 +163,7 @@ fun FullScreen(
                 flight.progress.animateTo(0f, flightSpec)
             } else if (flight != null) {
                 flight.fallback = true
+                flight.progress.animateTo(0f, flightSpec)
             }
             visible.targetState = false
         } else if (flight != null && !flight.settled) {
@@ -171,6 +177,7 @@ fun FullScreen(
                 flight.progress.animateTo(1f, flightSpec)
             } else {
                 flight.fallback = true
+                flight.progress.animateTo(1f, flightSpec)
             }
             flight.settled = true
             flight.movingTarget = null
@@ -192,7 +199,6 @@ fun FullScreen(
             },
             exit = when {
                 reduceMotion -> ExitTransition.None
-                flight?.fallback == true -> fadeOut(tween(120))
                 flight != null -> ExitTransition.None
                 editorMotion -> fadeOut(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) +
                     slideOutVertically(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) { (it * 0.08f).toInt() } +

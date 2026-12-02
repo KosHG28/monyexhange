@@ -1,5 +1,8 @@
 package app.dirhamrub.ui.money
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -7,22 +10,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import app.dirhamrub.ui.main.PAYMENT_DROP_MS
 import app.dirhamrub.ui.main.autoScrollDrag
 import app.dirhamrub.ui.main.moved
 import app.dirhamrub.ui.theme.Haptic
+import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.rememberHaptics
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal class WalletDrag(private val initial: List<String>) {
     var order by mutableStateOf(initial)
         private set
     var held by mutableStateOf<String?>(null)
+        private set
+    var settling by mutableStateOf(false)
         private set
     private var center by mutableFloatStateOf(0f)
     private var height = 0
@@ -31,12 +42,14 @@ internal class WalletDrag(private val initial: List<String>) {
     val overlayY: Float get() = center - height / 2f
 
     fun start(y: Float, scroll: LazyListState): Boolean {
+        if (held != null) return false
+        val contentY = y + scroll.layoutInfo.viewportStartOffset
         val item = scroll.layoutInfo.visibleItemsInfo.firstOrNull {
-            it.key in order && y >= it.offset && y < it.offset + it.size
+            it.key in order && contentY >= it.offset && contentY < it.offset + it.size
         } ?: return false
         height = item.size
         center = item.offset + item.size / 2f
-        pointer = y
+        pointer = contentY
         held = item.key as String
         return true
     }
@@ -75,12 +88,24 @@ internal class WalletDrag(private val initial: List<String>) {
         }
     }
 
+    suspend fun settle(scroll: LazyListState) {
+        val id = held ?: return
+        settling = true
+        withFrameNanos { }
+        val slot = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return
+        Animatable(center).animateTo(slot.offset + slot.size / 2f, tween(PAYMENT_DROP_MS, easing = FastOutSlowInEasing)) {
+            center = value
+        }
+    }
+
     fun finish(): List<String>? {
+        settling = false
         held = null
         return order.takeIf { it != initial }
     }
 
     fun cancel() {
+        settling = false
         held = null
         order = initial
     }
@@ -90,26 +115,39 @@ internal class WalletDrag(private val initial: List<String>) {
 internal fun Modifier.walletDragGesture(drag: WalletDrag, scroll: LazyListState, enabled: Boolean, commit: (List<String>) -> Unit): Modifier {
     if (!enabled) return this
     val onCommit by rememberUpdatedState(commit)
+    val reduce by rememberUpdatedState(LocalReduceMotion.current)
+    val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
     LaunchedEffect(drag, scroll, edge, speed) {
         autoScrollDrag(scroll, speed, edgeFraction = {
-            if (drag.held == null) 0f else drag.scrollDelta(scroll, edge, 1f)
+            if (drag.held == null || drag.settling) 0f else drag.scrollDelta(scroll, edge, 1f)
         }) { drag.reorder(scroll) }
     }
     return pointerInput(drag, scroll, haptics) {
         detectDragGesturesAfterLongPress(
             onDragStart = { if (drag.start(it.y, scroll)) haptics.play(Haptic.TICK) },
             onDrag = { change, delta ->
-                if (drag.held != null) {
+                if (drag.held != null && !drag.settling) {
                     change.consume()
                     drag.move(delta.y, scroll)
                 }
             },
-            onDragCancel = drag::cancel,
-            onDragEnd = { drag.finish()?.let(onCommit) },
+            onDragCancel = { if (!drag.settling) drag.cancel() },
+            onDragEnd = {
+                if (!drag.settling && drag.held != null) {
+                    if (reduce) drag.finish()?.let(onCommit)
+                    else scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            drag.settle(scroll)
+                        } finally {
+                            drag.finish()?.let(onCommit)
+                        }
+                    }
+                }
+            },
         )
     }
 }

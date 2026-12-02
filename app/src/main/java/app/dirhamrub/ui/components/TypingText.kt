@@ -46,10 +46,12 @@ fun TypingText(
     LaunchedEffect(text, empty, reduce) {
         val changed = text != previous
         previous = text
-        offset.snapTo(0f)
-        if (!reduce && changed) {
-            offset.snapTo(if (empty) 2f else 1.25f)
-            offset.animateTo(0f, tween(if (empty) 100 else 140, easing = FastOutSlowInEasing))
+        if (reduce) {
+            offset.snapTo(0f)
+        } else if (changed || offset.value != 0f) {
+            val atRest = offset.value == 0f
+            if (atRest) offset.snapTo(if (empty) 2f else 1.25f)
+            offset.animateTo(0f, tween(if (empty) 100 else if (atRest) 140 else 75, easing = FastOutSlowInEasing))
         }
     }
     Text(formatted, style = style, color = color, maxLines = 1, softWrap = false,

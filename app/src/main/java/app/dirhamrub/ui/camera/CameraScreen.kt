@@ -258,7 +258,11 @@ private fun CameraContent(
             )
         }
     }
-    val pipeline = remember(metrics) { PricePipeline(metrics) }
+    val pipeline = remember(metrics) { recoverOcr(TAG) { PricePipeline(metrics) } }
+    if (pipeline == null) {
+        CameraError(null, onBack)
+        return
+    }
     val selectedQuote = quote.of(wallet.pick(null)?.id)
     val homePerUnit = selectedQuote?.homePerUnit ?: quote.official
     // Сравнение с самой дешёвой из остальных карт — для карточки фокуса (как на главном экране).
@@ -300,10 +304,8 @@ private fun CameraContent(
     fun liveAnalyzer(generation: Long): TagColorAnalyzer {
         val mlKit = MlKitAnalyzer(listOf(recognizer), ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED, executor) { result ->
             // Ошибка разбора одного кадра не должна ронять приложение: пропускаем кадр.
-            try {
+            recoverOcr(TAG) {
                 pipeline.onText(result.getValue(recognizer), SystemClock.uptimeMillis(), generation)
-            } catch (e: Exception) {
-                Log.e(TAG, "Кадр не разобран", e)
             }
         }
         // Перед распознаванием — цвета ценников вокруг найденных цен, для вписывания сумм.
@@ -358,10 +360,12 @@ private fun CameraContent(
                 transform = { it },
             )
         }
-        if (result != null) withContext(Dispatchers.Default) {
-            pipeline.onPhoto(result, bitmap.width, bitmap.height, SystemClock.uptimeMillis(), generation)
+        val parsed = result?.let {
+            withContext(Dispatchers.Default) {
+                recoverOcr(TAG) { pipeline.onPhoto(it, bitmap.width, bitmap.height, SystemClock.uptimeMillis(), generation) }
+            }
         }
-        photoError = result == null
+        photoError = parsed == null
         photoReading = false
     }
 

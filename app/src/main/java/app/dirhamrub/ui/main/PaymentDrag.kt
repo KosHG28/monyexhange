@@ -1,5 +1,8 @@
 package app.dirhamrub.ui.main
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -9,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -24,8 +28,11 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.dirhamrub.ui.theme.Haptic
+import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.rememberHaptics
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 internal class PaymentDrag(private val initial: List<String>) {
@@ -36,12 +43,15 @@ internal class PaymentDrag(private val initial: List<String>) {
     var viewport by mutableStateOf(Rect.Zero)
     var dragged by mutableStateOf<String?>(null)
         private set
+    var settling by mutableStateOf(false)
+        private set
     var order by mutableStateOf(initial)
         private set
 
     fun place(id: String, rect: Rect) { bounds[id] = rect }
 
     fun start(at: Offset): Boolean {
+        if (dragged != null) return false
         val id = initial.firstOrNull { bounds[it]?.contains(at) == true } ?: return false
         slots = initial.mapNotNull { bounds[it]?.center?.y }
         if (slots.size != initial.size) return false
@@ -53,6 +63,7 @@ internal class PaymentDrag(private val initial: List<String>) {
 
     fun dragBy(dy: Float) {
         val id = dragged ?: return
+        if (settling) return
         pointerY += dy
         centerY = (centerY + dy).coerceIn(slots.first(), slots.last())
         val to = slots.indices.minBy { abs(slots[it] - centerY) }
@@ -63,6 +74,21 @@ internal class PaymentDrag(private val initial: List<String>) {
     fun translationOf(id: String): Float =
         if (dragged == id) centerY - (bounds[id]?.center?.y ?: centerY) else 0f
 
+    fun siblingOffset(id: String): Float {
+        val origin = slots.getOrNull(initial.indexOf(id)) ?: return 0f
+        return (bounds[id]?.center?.y ?: origin) - origin
+    }
+
+    suspend fun settle() {
+        val id = dragged ?: return
+        settling = true
+        withFrameNanos { }
+        val destination = bounds[id]?.center?.y ?: return
+        Animatable(centerY).animateTo(destination, tween(PAYMENT_DROP_MS, easing = FastOutSlowInEasing)) {
+            centerY = value
+        }
+    }
+
     fun edgeScroll(edge: Float, step: Float): Float = when {
         viewport.height <= 0f -> 0f
         pointerY < viewport.top + edge -> -step * ((viewport.top + edge - pointerY) / edge).coerceAtMost(1f)
@@ -72,15 +98,19 @@ internal class PaymentDrag(private val initial: List<String>) {
 
     fun finish(): List<String>? {
         val changed = order.takeIf { it != initial }
+        settling = false
         dragged = null
         return changed
     }
 
     fun cancel() {
+        settling = false
         dragged = null
         order = initial
     }
 }
+
+internal const val PAYMENT_DROP_MS = 180
 
 internal fun List<String>.moved(from: Int, to: Int): List<String> = toMutableList().apply { add(to, removeAt(from)) }
 
@@ -128,12 +158,14 @@ internal fun Modifier.paymentDragGesture(
     if (!enabled) return this
     val haptics = rememberHaptics()
     val commit by rememberUpdatedState(onReorder)
+    val reduce by rememberUpdatedState(LocalReduceMotion.current)
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
     LaunchedEffect(drag, scroll, edge, speed) {
         autoScrollDrag(scroll, speed, edgeFraction = {
-            if (drag.dragged == null) 0f else drag.edgeScroll(edge, 1f)
+            if (drag.dragged == null || drag.settling) 0f else drag.edgeScroll(edge, 1f)
         }, onScroll = drag::dragBy)
     }
     return this.onGloballyPositioned {
@@ -143,13 +175,24 @@ internal fun Modifier.paymentDragGesture(
         detectDragGesturesAfterLongPress(
             onDragStart = { if (drag.start(it)) haptics.play(Haptic.TICK) },
             onDrag = { change, delta ->
-                if (drag.dragged != null) {
+                if (drag.dragged != null && !drag.settling) {
                     change.consume()
                     drag.dragBy(delta.y)
                 }
             },
-            onDragCancel = drag::cancel,
-            onDragEnd = { drag.finish()?.let(commit) },
+            onDragCancel = { if (!drag.settling) drag.cancel() },
+            onDragEnd = {
+                if (!drag.settling && drag.dragged != null) {
+                    if (reduce) drag.finish()?.let(commit)
+                    else scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        try {
+                            drag.settle()
+                        } finally {
+                            drag.finish()?.let(commit)
+                        }
+                    }
+                }
+            },
         )
     }
 }

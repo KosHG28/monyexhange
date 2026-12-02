@@ -296,6 +296,7 @@
     <string name="settings_badge_unionpay">UP</string>
     <string name="settings_unionpay">UnionPay</string>
     <string name="settings_refresh">Обновить</string>
+    <string name="settings_loading_archive">Загружаем архив…</string>
     <string name="settings_loading_button">Обновляем…</string>
     <string name="settings_fetched_today">сегодня %1$s</string>
     <string name="settings_fetched_yesterday">вчера %1$s</string>

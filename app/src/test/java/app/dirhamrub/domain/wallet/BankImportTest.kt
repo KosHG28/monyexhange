@@ -6,6 +6,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BankImportTest {
+    @Test fun `arabic OCR separators do not truncate bank amounts`() {
+        val decimal = BankImport.candidates(listOf("Оплата ١٢٫٣٤ AED", "Списано 3 USD"), Currency.USD).single()
+        val grouped = BankImport.candidates(listOf("Оплата ١٬٢٣٤ AED", "Списано 300 USD"), Currency.USD).single()
+        assertEquals(BigDecimal("12.34"), decimal.counterpart?.amount)
+        assertEquals(BigDecimal("1234"), grouped.counterpart?.amount)
+    }
+
     @Test fun `separates purchases and never pairs maxima across operations`() {
         val result = BankImport.candidates(listOf(
             "Покупка 167 AED", "Списано 3 881 KZT", "Покупка 80 AED", "Списано 5 800 KZT"
@@ -90,5 +97,19 @@ class BankImportTest {
         assertEquals(second, imports[1].date)
         assertNull(imports[1].counterpart)
         assertEquals(java.math.BigDecimal("2500"), imports[1].ambiguousYen)
+    }
+
+    @Test fun `recognizes Cyrillic labels next to punctuation and Unicode spaces`() {
+        val purchase = listOf("\u00A0ПОКУПКА: 5 000 JPY", "СПИСАНО 75 USD")
+        assertEquals(BankOperation.PURCHASE, BankImport.candidates(purchase, Currency.USD).single().operation)
+
+        val pending = BankImport.candidates(purchase + "Статус · В\u202FОБРАБОТКЕ", Currency.USD).single()
+        assertEquals(BankOperation.UNSUCCESSFUL, pending.operation)
+
+        val similar = BankImport.candidates(
+            listOf("ОПЛАТА_1 5 000 JPY", "СПИСАНО 75 USD", "неотклонена"),
+            Currency.USD,
+        ).single()
+        assertEquals(BankOperation.UNKNOWN, similar.operation)
     }
 }

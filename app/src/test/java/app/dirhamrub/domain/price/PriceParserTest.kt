@@ -36,6 +36,13 @@ class PriceParserTest {
     }
 
     @Test
+    fun `арабские цифры и пробелы между разрядами составляют одну цену`() {
+        assertEquals(listOf("12.34"), values(line("١٢٫٣٤ AED")))
+        assertEquals(listOf("1234"), values(line("١٬٢٣٤", "AED")))
+        assertEquals(listOf("1234.50"), values(line("1\u202F234,50 AED")))
+    }
+
+    @Test
     fun `валюта повышает скоринг`() {
         val c = parse(line("AED", "49.95")).single()
         assertTrue(c.hasCurrency)

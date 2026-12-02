@@ -21,16 +21,31 @@ data class BankImportCandidate(
 
 /** Never combine amounts across detected operations or choose a maximum from ambiguous candidates. */
 object BankImport {
-    private val purchase = Regex("(?iuU)^\\s*(?:покупка|оплата|purchase|payment)\\b")
-    private val transfer = Regex("(?iuU)^\\s*(?:пополнение|перевод|обмен|top[ -]?up|transfer|exchange)\\b")
-    private val refund = Regex("(?iuU)^\\s*(?:возврат|отмена|refund|reversal)\\b")
-    private val total = Regex("(?iuU)^\\s*(?:итого|всего списано|total)\\b")
-    private val debit = Regex("(?iuU)^\\s*(?:отправлено|отправили|списано|списали|sent|debited)\\b")
-    private val charged = Regex("(?iuU)^\\s*(?:списано|списали|debited)\\b")
-    private val credit = Regex("(?iuU)^\\s*(?:зачислено|получено|пришло|received|credited)\\b")
-    private val fee = Regex("(?iuU)^\\s*(?:комиссия|fee)\\b")
-    private val includedFee = Regex("""(?iuU)\b(?:с\s+уч[её]том\s+комиссии|включая\s+комиссию|комиссия\s+включена|including\s+(?:the\s+)?fee|incl\.?\s+fee|fee\s+included)\b""")
-    private val unsuccessful = Regex("""(?iuU)\b(?:отклон[её]н[аоы]?|отмен[её]н[аоы]?|отказано|не\s+(?:выполнен|провед[её]н|соверш[её]н|подтвержд[её]н)[аоы]?|не\s+прош[её]л|не\s+прошла|неуспешн\p{L}*|в\s+обработке|declined|failed|unsuccessful|cancelled|canceled|pending)\b""")
+    // Explicit Unicode classes work on both Android's ICU and the JVM. ICU rejects (?U).
+    private const val SPACE = """[\s\p{Z}\u0085]"""
+    private const val WORD = """[\p{L}\p{M}\p{N}\p{Pc}\u200C\u200D]"""
+
+    private fun rowLabel(variants: String) = Regex("^$SPACE*(?:$variants)(?!$WORD)", RegexOption.IGNORE_CASE)
+    private fun phrase(variants: String) = Regex("(?<!$WORD)(?:$variants)(?!$WORD)", RegexOption.IGNORE_CASE)
+
+    private val purchase = rowLabel("покупка|оплата|purchase|payment")
+    private val transfer = rowLabel("пополнение|перевод|обмен|top[ -]?up|transfer|exchange")
+    private val refund = rowLabel("возврат|отмена|refund|reversal")
+    private val total = rowLabel("итого|всего$SPACE+списано|total")
+    private val debit = rowLabel("отправлено|отправили|списано|списали|sent|debited")
+    private val charged = rowLabel("списано|списали|debited")
+    private val credit = rowLabel("зачислено|получено|пришло|received|credited")
+    private val fee = rowLabel("комиссия|fee")
+    private val includedFee = phrase(
+        """с$SPACE+уч[её]том$SPACE+комиссии|включая$SPACE+комиссию|комиссия$SPACE+включена|""" +
+            """including$SPACE+(?:the$SPACE+)?fee|incl\.?$SPACE+fee|fee$SPACE+included""",
+    )
+    private val unsuccessful = phrase(
+        """отклон[её]н[аоы]?|отмен[её]н[аоы]?|отказано|""" +
+            """не$SPACE+(?:выполнен|провед[её]н|соверш[её]н|подтвержд[её]н)[аоы]?|""" +
+            """не$SPACE+прош[её]л|не$SPACE+прошла|неуспешн\p{L}*|в$SPACE+обработке|""" +
+            "declined|failed|unsuccessful|cancelled|canceled|pending",
+    )
     private val datePattern = Regex("""\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b|\b(\d{4})-(\d{2})-(\d{2})\b""")
 
     private fun operation(text: String): BankOperation = when {

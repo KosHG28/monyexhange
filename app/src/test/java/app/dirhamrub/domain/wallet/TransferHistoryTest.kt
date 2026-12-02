@@ -35,6 +35,7 @@ class TransferHistoryTest {
         val c = card.copy(history = card.history + usd, transferMode = TransferMode.AVERAGE)
         assertEquals(d("20000"), c.effectiveTransfer!!.sent)
         assertEquals(d("1900"), c.effectiveTransfer!!.got)
+        assertEquals(2, c.averageTransferCount)
     }
 
     @Test

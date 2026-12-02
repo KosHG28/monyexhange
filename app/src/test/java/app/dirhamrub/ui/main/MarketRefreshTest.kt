@@ -28,8 +28,10 @@ class MarketRefreshTest {
         override suspend fun official(): CbrClient.Fetched? { calls++; if (fail) throw java.io.IOException("offline"); return result.await() }
         val archiveRequests = mutableListOf<LocalDate>()
         var archive: Map<LocalDate, OfficialRates> = emptyMap()
+        var waitForArchive: suspend (LocalDate) -> Unit = {}
         override suspend fun onDate(date: LocalDate): OfficialRates? {
             archiveRequests.add(date)
+            waitForArchive(date)
             return archive[date]
         }
         override suspend fun unionPay(): UnionPayRates? {
@@ -145,7 +147,12 @@ class MarketRefreshTest {
         try {
             val days = (0L..5L).map { LocalDate.now().minusDays(40 + it) }
             val available = days.last()
-            val source = Sources().apply { archive = mapOf(available to oldRates.copy(date = available)) }
+            val first = days.first()
+            val lastBatch = CompletableDeferred<Unit>()
+            val source = Sources().apply {
+                archive = mapOf(first to oldRates.copy(date = first), available to oldRates.copy(date = available))
+                waitForArchive = { if (it == available) lastBatch.await() }
+            }
             val cards = days.mapIndexed { i, date ->
                 BankCard("card-$i", "card-$i", Currency.EUR, i,
                     transfer = TransferReceipt(BigDecimal("1000"), Currency.RUB, BigDecimal.TEN, date))
@@ -162,7 +169,13 @@ class MarketRefreshTest {
             vm.refreshRates()
             runCurrent()
             assertTrue(source.archiveRequests.containsAll(days))
+            assertNotNull(vm.state.value.ratesHistory[first])
+            assertTrue(vm.navigation.value.archiveLoading)
+            assertTrue(vm.state.value.ratesRefreshing)
+            lastBatch.complete(Unit)
+            runCurrent()
             assertNotNull(vm.state.value.ratesHistory[available])
+            assertFalse(vm.navigation.value.ratesRefreshing)
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 

@@ -28,6 +28,8 @@ class PaymentDragTest {
         drag.dragBy(-70f)
         assertEquals(listOf("a", "c", "b"), drag.order)
         drag.place("c", Rect(0f, 64f, 100f, 122f))
+        drag.place("b", Rect(0f, 128f, 100f, 186f))
+        assertEquals(64f, drag.siblingOffset("b"), 0f)
         assertEquals(-6f, drag.translationOf("c"), 0f)
         drag.dragBy(-100f)
         assertEquals(listOf("c", "a", "b"), drag.finish())

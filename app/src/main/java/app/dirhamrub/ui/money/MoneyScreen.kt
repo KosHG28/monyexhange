@@ -1,6 +1,8 @@
 package app.dirhamrub.ui.money
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -47,6 +49,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dirhamrub.R
@@ -70,6 +73,8 @@ import app.dirhamrub.ui.theme.banknoteSurface
 import app.dirhamrub.ui.theme.banknoteTheme
 import app.dirhamrub.ui.theme.cardMaterial
 import app.dirhamrub.ui.theme.forMaterial
+import app.dirhamrub.ui.theme.HighFrameRate
+import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.motion
 import app.dirhamrub.ui.theme.rememberReflectionTilt
 import app.dirhamrub.ui.theme.surfaceOutline
@@ -105,7 +110,10 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
         CollapsingBar(title, actions.onBack, collapsing)
         val order = drag.order
         val held = drag.held
-        val scale by animateFloatAsState(if (held == null) 1f else 1.02f, motion(170), label = "walletCardLift")
+        val reduceDrag = LocalReduceMotion.current
+        val scale by animateFloatAsState(if (held == null || drag.settling) 1f else 1.02f, motion(170), label = "walletCardLift")
+        val placement = tween<IntOffset>(155, easing = FastOutSlowInEasing)
+        HighFrameRate(!reduceDrag && drag.settling)
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             LazyColumn(
                 state = scroll,
@@ -123,7 +131,11 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
                             if (index < order.lastIndex) add(CustomAccessibilityAction(down) { actions.onReorder(order.moved(index, index + 1)); true })
                         }
                     }
-                    Column {
+                    Column(Modifier.animateItem(
+                        fadeInSpec = null,
+                        fadeOutSpec = null,
+                        placementSpec = placement.takeIf { held != id && !reduceDrag },
+                    )) {
                         if (held == id) {
                             Box(Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) {
                                 WalletCard(state, card, quote.of(id), id == bestId, false, tilt, Modifier) {}
@@ -154,7 +166,7 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
                 WalletCard(state, card, quote.of(held), held == bestId, true, tilt,
                     Modifier.padding(horizontal = 14.dp).clearAndSetSemantics { }
                         .graphicsLayer {
-                            translationY = drag.overlayY
+                            translationY = drag.overlayY - scroll.layoutInfo.viewportStartOffset
                             scaleX = scale
                             scaleY = scale
                         },

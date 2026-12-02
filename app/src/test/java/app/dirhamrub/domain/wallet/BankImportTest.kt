@@ -6,6 +6,55 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BankImportTest {
+    @Test fun `bank detail with masked account and conversion fills the purchase`() {
+        val today = LocalDate.of(2026, 12, 2)
+        val head = listOf("Metro Ticket", "29 октября 09:24", "-22.00 AED", "Без комиссии", "Карта списания")
+        val layouts = listOf(
+            listOf("Конвертация", "***894KZT 2 757.48 ₸ → 22.00 AED"),
+            listOf("Конвертация", "***894KZT", "2 757.48 T", "->", "22.00 AED"),
+            listOf("Конвертация", "***894KZT", "2 757.48 ₸", "22.00 AED"),
+            listOf("***894KZT 2 757.48 → 22.00 AED"),
+        )
+        for (detail in layouts) {
+            val receipt = BankImport.candidates(head + detail, Currency.KZT, today).single()
+            assertEquals(BankOperation.PURCHASE, receipt.operation)
+            assertEquals(Money(BigDecimal("22.00"), Currency.AED), receipt.counterpart)
+            assertEquals(Money(BigDecimal("2757.48"), Currency.KZT), receipt.onCard)
+            assertEquals(LocalDate.of(2026, 10, 29), receipt.date)
+            assertTrue(receipt.inferredYear)
+        }
+    }
+
+    @Test fun `conversion alone or in reverse does not determine the operation`() {
+        val direct = listOf("Конвертация", "***894KZT 2 757.48 ₸ → 22.00 AED")
+        val reverse = listOf("-22.00 AED", "Конвертация", "22.00 AED → ***894KZT 2 757.48 ₸")
+        assertEquals(BankOperation.UNKNOWN, BankImport.candidates(direct, Currency.KZT).single().operation)
+        assertEquals(BankOperation.UNKNOWN, BankImport.candidates(reverse, Currency.KZT).single().operation)
+        assertEquals(
+            BankOperation.UNSUCCESSFUL,
+            BankImport.candidates(listOf("-22.00 AED", "Операция отклонена") + direct, Currency.KZT).single().operation,
+        )
+        assertNull(BankImport.candidates(listOf("-22.00 AED", "Конвертация", "***894KZT"), Currency.KZT).single().onCard)
+    }
+
+    @Test fun `textual dates keep explicit years and roll over at New Year`() {
+        val today = LocalDate.of(2026, 1, 2)
+        val purchase = listOf("Покупка 5 000 JPY", "Списано 32 USD")
+        val inferred = BankImport.candidates(listOf("29 ДЕК. 09:24") + purchase, Currency.USD, today).single()
+        val explicit = BankImport.candidates(
+            listOf("29 декабря 2024 г.", "29 дек.") + purchase, Currency.USD, today,
+        ).single()
+        assertEquals(LocalDate.of(2025, 12, 29), inferred.date)
+        assertTrue(inferred.inferredYear)
+        assertEquals(LocalDate.of(2024, 12, 29), explicit.date)
+        assertFalse(explicit.inferredYear)
+        val separate = BankImport.candidates(
+            listOf("29 декабря") + purchase + listOf("2 января", "Покупка 600 JPY", "Списано 4 USD"),
+            Currency.USD, today,
+        )
+        assertEquals(listOf(LocalDate.of(2025, 12, 29), today), separate.map { it.date })
+    }
+
     @Test fun `arabic OCR separators do not truncate bank amounts`() {
         val decimal = BankImport.candidates(listOf("Оплата ١٢٫٣٤ AED", "Списано 3 USD"), Currency.USD).single()
         val grouped = BankImport.candidates(listOf("Оплата ١٬٢٣٤ AED", "Списано 300 USD"), Currency.USD).single()

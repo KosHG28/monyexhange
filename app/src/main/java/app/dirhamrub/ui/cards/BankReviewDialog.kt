@@ -147,6 +147,7 @@ internal fun BankReviewDialog(
                         ReceiptTypo(paid, received, rates?.cross(review.cardCurrency, currency))
                     }
                     if (candidate.verifiedTotal) Text(stringResource(R.string.scan_fee_included), color = colors.muted)
+                    if (candidate.inferredYear) Text(stringResource(R.string.scan_check_year), color = colors.muted)
                     if (candidate.date == null && dateText.isEmpty()) {
                         TextButton(onClick = { dateText = LocalDate.now().toString() }) {
                             Text(stringResource(R.string.scan_date_today))

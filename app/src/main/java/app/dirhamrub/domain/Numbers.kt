@@ -217,6 +217,10 @@ object RuDates {
         "янв", "фев", "мар", "апр", "мая", "июн",
         "июл", "авг", "сен", "окт", "ноя", "дек",
     )
+    internal val monthNames = buildMap {
+        genitive.forEachIndexed { index, name -> put(name, index + 1) }
+        short.forEachIndexed { index, name -> put(name, index + 1) }
+    }
 
     /** «29 октября» */
     fun long(date: LocalDate): String = "${date.dayOfMonth}$NBSP${genitive[date.monthValue - 1]}"

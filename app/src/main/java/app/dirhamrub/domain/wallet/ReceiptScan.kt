@@ -53,6 +53,8 @@ object ReceiptScanner {
 
     /** Число с разрядами через пробел, точку или запятую и копейками: «3 881,00», «1,234.56», «304.76». */
     private val NUMBER = Regex("\\d[\\d\\u00A0\\u202F\\u2009 .,']*\\d|\\d")
+    // The code after a masked account is useful; the account digits are never an amount.
+    private val maskedAccount = Regex("""(?:\*{2,}|[•●]{2,})[\s\p{Z}]*[0-9]{2,6}(?![0-9])""")
 
     /** Строки не про саму операцию. */
     private val SKIP = Regex(
@@ -69,7 +71,7 @@ object ReceiptScanner {
     private val bareYen = Regex("(?<![A-Za-z])[¥￥](?![A-Za-z])")
 
     private fun lineAmounts(raw: String): List<Money> {
-        val line = raw.normalizeOcrNumbers()
+        val line = maskedAccount.replace(raw.normalizeOcrNumbers(), " ")
         if (SKIP.containsMatchIn(line)) return emptyList()
         return NUMBER.findAll(line).mapNotNull { money(line, it) }.toList()
     }

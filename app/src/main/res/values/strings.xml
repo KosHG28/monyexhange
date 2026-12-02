@@ -611,7 +611,7 @@
     <string name="scan_refund">Это возврат или отмена. Такой чек не используется для расчёта курса.</string>
     <string name="scan_price">Сумма покупки</string>
     <string name="scan_date">Дата (ГГГГ-ММ-ДД)</string>
-    <string name="scan_check_year">На скриншоте нет года. Проверьте подставленную дату.</string>
+    <string name="scan_current_year">Подставлен текущий год. Дату можно изменить.</string>
     <string name="scan_apply">Заполнить чек</string>
     <string name="scan_fragment">Фрагмент банковского скриншота</string>
     <string name="scan_unsuccessful">Операция не завершена. Для расчёта нужен чек успешной операции.</string>

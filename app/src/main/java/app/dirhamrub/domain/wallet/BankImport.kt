@@ -191,9 +191,8 @@ object BankImport {
         val (day, monthName, year) = match.destructured
         val month = RuDates.monthNames[monthName.lowercase()] ?: return null
         fun date(year: Int) = runCatching { LocalDate.of(year, month, day.toInt()) }.getOrNull()
-        if (year.isNotEmpty()) return date(year.toInt())?.let(::BankDate)
-        val inferred = date(today.year)?.takeUnless { it.isAfter(today) } ?: date(today.year - 1)
-        return inferred?.let { BankDate(it, inferredYear = true) }
+        val inferredYear = year.isEmpty()
+        return date(if (inferredYear) today.year else year.toInt())?.let { BankDate(it, inferredYear) }
     }
 
     private fun parseDate(match: MatchResult): LocalDate? {

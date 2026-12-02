@@ -37,14 +37,14 @@ class BankImportTest {
         assertNull(BankImport.candidates(listOf("-22.00 AED", "Конвертация", "***894KZT"), Currency.KZT).single().onCard)
     }
 
-    @Test fun `textual dates keep explicit years and roll over at New Year`() {
+    @Test fun `dates without a year use the current year even in January`() {
         val today = LocalDate.of(2026, 1, 2)
         val purchase = listOf("Покупка 5 000 JPY", "Списано 32 USD")
         val inferred = BankImport.candidates(listOf("29 ДЕК. 09:24") + purchase, Currency.USD, today).single()
         val explicit = BankImport.candidates(
             listOf("29 декабря 2024 г.", "29 дек.") + purchase, Currency.USD, today,
         ).single()
-        assertEquals(LocalDate.of(2025, 12, 29), inferred.date)
+        assertEquals(LocalDate.of(2026, 12, 29), inferred.date)
         assertTrue(inferred.inferredYear)
         assertEquals(LocalDate.of(2024, 12, 29), explicit.date)
         assertFalse(explicit.inferredYear)
@@ -52,7 +52,33 @@ class BankImportTest {
             listOf("29 декабря") + purchase + listOf("2 января", "Покупка 600 JPY", "Списано 4 USD"),
             Currency.USD, today,
         )
-        assertEquals(listOf(LocalDate.of(2025, 12, 29), today), separate.map { it.date })
+        assertEquals(listOf(LocalDate.of(2026, 12, 29), today), separate.map { it.date })
+        val invalid = BankImport.candidates(listOf("29 февраля") + purchase, Currency.USD, today).single()
+        assertNull(invalid.date)
+    }
+
+    @Test fun `the conversion layout handles other currencies without borrowing amounts from balances`() {
+        val today = LocalDate.of(2026, 12, 2)
+        val usd = listOf("Railway Ticket", "2 дек. 11:24", "−500.00 THB", "Без комиссии",
+            "Конвертация", "•• 1234USD 14.28 USD → 500.00 THB", "Доступно 346.54 USD")
+        val kzt = listOf("Museum Ticket", "1 декабря 14:15", "-18,50 EUR",
+            "Конвертация", "***723KZT 10 764,12 T → 18,50 EUR", "Баланс 71 000 ₸")
+
+        val usdReceipt = BankImport.candidates(usd, Currency.USD, today).single()
+        assertEquals(BankOperation.PURCHASE, usdReceipt.operation)
+        assertEquals(Money(BigDecimal("14.28"), Currency.USD), usdReceipt.onCard)
+        assertEquals(Money(BigDecimal("500.00"), Currency.THB), usdReceipt.counterpart)
+        assertEquals(today, usdReceipt.date)
+
+        val kztReceipt = BankImport.candidates(kzt, Currency.KZT, today).single()
+        assertEquals(BankOperation.PURCHASE, kztReceipt.operation)
+        assertEquals(Money(BigDecimal("10764.12"), Currency.KZT), kztReceipt.onCard)
+        assertEquals(Money(BigDecimal("18.50"), Currency.EUR), kztReceipt.counterpart)
+        assertEquals(today.minusDays(1), kztReceipt.date)
+
+        val wrongCard = BankImport.candidates(usd, Currency.KZT, today).single()
+        assertEquals(BankOperation.UNKNOWN, wrongCard.operation)
+        assertNull(wrongCard.onCard)
     }
 
     @Test fun `arabic OCR separators do not truncate bank amounts`() {

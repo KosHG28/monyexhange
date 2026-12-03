@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check cash drafts, the compact calculator, and card editor and style changes.
+# Check the changed editor, card style, and settings screens.
 set -euo pipefail
 mkdir -p screens
 exec > >(tee screens/scenario.log) 2>&1
@@ -17,12 +17,12 @@ adb shell wm density 288
 adb logcat -b crash -c
 timeout 180s adb logcat -b crash -b main -b system -v brief AndroidRuntime:E libc:F DEBUG:F OpenGLRenderer:E '*:S' > screens/app-log.txt 2>&1 &
 android_log_pid=$!
-python3 tools/ui-cash-funding-1612.py
+python3 tools/ui-cash-funding-1612.py --polish
 kill "$android_log_pid" 2>/dev/null || true
 python3 - <<'PY'
 from pathlib import Path
 import struct, zlib
-for name in ('cash-funding-1612.png', 'calculator-compact-16110.png', 'editor-network-16113.png', 'card-material-16113.png'):
+for name in ('cash-controls-16113.png', 'editor-network-16113.png', 'card-material-16113.png'):
     path = Path('screens') / name
     data = path.read_bytes()
     assert data[:8] == b'\x89PNG\r\n\x1a\n', path

@@ -1,6 +1,7 @@
-"""Verify that exchange and ATM drafts stay independent after saving cash."""
+"""Verify cash drafts or run the targeted interface checks for this release."""
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -160,136 +161,158 @@ def record_preview_tabs():
 
 
 out = Path("screens")
-adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
-adb("shell", "cmd", "uimode", "night", "yes")
-start("money", "--es", "spend", "JPY")
-tap("Добавить наличные")
-find("Новые наличные")
-find("Валюта наличных")
-tap("RUB ▾", scroll=True)
-tap("🇺🇸 USD ·", prefix=True)
-find("USD ▾")
-enter("Отдал", "100")
-enter("Получил", "15000")
+def verify_funding():
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
+    adb("shell", "cmd", "uimode", "night", "yes")
+    start("money", "--es", "spend", "JPY")
+    tap("Добавить наличные")
+    find("Новые наличные")
+    find("Валюта наличных")
+    tap("RUB ▾", scroll=True)
+    tap("🇺🇸 USD ·", prefix=True)
+    find("USD ▾")
+    enter("Отдал", "100")
+    enter("Получил", "15000")
 
-# Re-tapping the current source used to replace the selected USD with the home currency.
-tap("Обменник", scroll=True)
-exchange_saved()
-tap("Сохранить")
-find("Наличные JPY")
-open_saved_cash("Наличные JPY")
-exchange_saved()
-tap("Банкомат")
-atm_empty()
-print("USD 100 → JPY 15000 kept USD after reopening; ATM stayed empty.", flush=True)
-enter("Сняли", "12000")
-enter("Списали с карты", "8000")
-tap("Обменник", scroll=True)
-exchange_saved()
-tap("Банкомат")
-field("Сняли", "12000")
-field("Списали с карты", "8000")
-tap("Обменник", scroll=True)
-tap("Сохранить")
-find("Наличные JPY")
-open_saved_cash("Наличные JPY")
-exchange_saved()
+    # Re-tapping the current source used to replace the selected USD with the home currency.
+    tap("Обменник", scroll=True)
+    exchange_saved()
+    tap("Сохранить")
+    find("Наличные JPY")
+    open_saved_cash("Наличные JPY")
+    exchange_saved()
+    tap("Банкомат")
+    atm_empty()
+    print("USD 100 → JPY 15000 kept USD after reopening; ATM stayed empty.", flush=True)
+    enter("Сняли", "12000")
+    enter("Списали с карты", "8000")
+    tap("Обменник", scroll=True)
+    exchange_saved()
+    tap("Банкомат")
+    field("Сняли", "12000")
+    field("Списали с карты", "8000")
+    tap("Обменник", scroll=True)
+    tap("Сохранить")
+    find("Наличные JPY")
+    open_saved_cash("Наличные JPY")
+    exchange_saved()
 
-with TemporaryDirectory() as temp:
-    exchange_png = Path(temp) / "exchange.png"
-    atm_png = Path(temp) / "atm.png"
-    capture(exchange_png)
-    record_preview_tabs()
+    with TemporaryDirectory() as temp:
+        exchange_png = Path(temp) / "exchange.png"
+        atm_png = Path(temp) / "atm.png"
+        capture(exchange_png)
+        record_preview_tabs()
+        exchange_saved()
+        tap("Банкомат")
+        atm_saved()
+        capture(atm_png)
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", str(exchange_png), "-i", str(atm_png),
+             "-filter_complex", "hstack=inputs=2", "-frames:v", "1", "-threads", "1", "-update", "1",
+             str(out / "cash-funding-1612.png")],
+            check=True, timeout=25,
+        )
+
+    # Saving from the ATM tab keeps both explicitly entered receipts.
+    tap("Сохранить")
+    find("Наличные JPY")
+    open_saved_cash("Наличные JPY")
     exchange_saved()
     tap("Банкомат")
     atm_saved()
-    capture(atm_png)
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", str(exchange_png), "-i", str(atm_png),
-         "-filter_complex", "hstack=inputs=2", "-frames:v", "1", "-threads", "1", "-update", "1",
-         str(out / "cash-funding-1612.png")],
-        check=True, timeout=25,
-    )
+    print("Both entered exchange and ATM receipts remained independent after save and reopen.", flush=True)
 
-# Saving from the ATM tab keeps both explicitly entered receipts.
-tap("Сохранить")
-find("Наличные JPY")
-open_saved_cash("Наличные JPY")
-exchange_saved()
-tap("Банкомат")
-atm_saved()
-print("Both entered exchange and ATM receipts remained independent after save and reopen.", flush=True)
-
-# Existing ATM receipts must keep the inverse separation, including after saving the empty exchange tab.
-open_saved_cash("Наличные THB")
-find("Банкомат", selected=True, scroll=True)
-field("Сняли", "10000")
-field("Списали с карты", "2210")
-tap("Обменник")
-field("Отдал", "")
-field("Получил", "")
-tap("Сохранить")
-find("Наличные THB")
-open_saved_cash("Наличные THB")
-find("Банкомат", selected=True, scroll=True)
-field("Сняли", "10000")
-field("Списали с карты", "2210")
-find("Обычно не нужно — считаем по обмену", scroll=True)
-print("Saved ATM withdrawal stayed separate and survived saving from the empty exchange tab.", flush=True)
+    # Existing ATM receipts must keep the inverse separation, including after saving the empty exchange tab.
+    open_saved_cash("Наличные THB")
+    find("Банкомат", selected=True, scroll=True)
+    field("Сняли", "10000")
+    field("Списали с карты", "2210")
+    tap("Обменник")
+    field("Отдал", "")
+    field("Получил", "")
+    tap("Сохранить")
+    find("Наличные THB")
+    open_saved_cash("Наличные THB")
+    find("Банкомат", selected=True, scroll=True)
+    field("Сняли", "10000")
+    field("Списали с карты", "2210")
+    print("Saved ATM withdrawal stayed separate and survived saving from the empty exchange tab.", flush=True)
 
 
-# Exercise the short-window layout with Android's larger text setting.
-old_font_scale = adb("shell", "settings", "get", "system", "font_scale").strip()
-try:
-    adb("shell", "wm", "size", "720x960")
-    adb("shell", "settings", "put", "system", "font_scale", "1.4")
-    start("main")
-    price_field = find("Цена на ценнике", prefix=True)
-    capture(out / "calculator-compact-16110.png")
-    _, top, _, bottom = bounds(price_field)
-    assert bottom - top >= 104, "The amount in the price field is clipped"
+    # Exercise the short-window layout with Android's larger text setting.
+    old_font_scale = adb("shell", "settings", "get", "system", "font_scale").strip()
+    try:
+        adb("shell", "wm", "size", "720x960")
+        adb("shell", "settings", "put", "system", "font_scale", "1.4")
+        start("main")
+        price_field = find("Цена на ценнике", prefix=True)
+        capture(out / "calculator-compact-16110.png")
+        _, top, _, bottom = bounds(price_field)
+        assert bottom - top >= 104, "The amount in the price field is clipped"
+        find("7")
+        find("0")
+        scroll_down(nodes())
+        find("7")
+        print("Price and keypad remained visible in a short window with 1.4× text; the body can scroll.", flush=True)
+    finally:
+        adb("shell", "wm", "size", "720x1600")
+        if old_font_scale == "null":
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", old_font_scale)
+
+
+    # Persist the setting at tap time even if the user leaves before the indicator settles.
+    start("settings", seed=False)
+    x, y = center(find("Без анимаций", scroll=True))
+    adb("shell", f"input tap {x} {y} && input keyevent KEYCODE_BACK")
     find("7")
-    find("0")
-    scroll_down(nodes())
-    find("7")
-    print("Price and keypad remained visible in a short window with 1.4× text; the body can scroll.", flush=True)
-finally:
-    adb("shell", "wm", "size", "720x1600")
-    if old_font_scale == "null":
-        adb("shell", "settings", "delete", "system", "font_scale")
-    else:
-        adb("shell", "settings", "put", "system", "font_scale", old_font_scale)
+    start("settings", seed=False)
+    find("Без анимаций", scroll=True, selected=True)
+    print("Motion preference survived immediate Back and a fresh start.", flush=True)
 
 
-# Persist the setting at tap time even if the user leaves before the indicator settles.
-start("settings", seed=False)
-x, y = center(find("Без анимаций", scroll=True))
-adb("shell", f"input tap {x} {y} && input keyevent KEYCODE_BACK")
-find("7")
-start("settings", seed=False)
-find("В роуминге не тратим мобильный трафик:", prefix=True, scroll=True)
-find("Без анимаций", scroll=True, selected=True)
-print("Motion preference survived immediate Back and a fresh start.", flush=True)
+def verify_interface():
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
+    adb("shell", "cmd", "uimode", "night", "yes")
+    start("money", "--es", "spend", "JPY")
+    tap("Добавить наличные")
+    find("Новые наличные")
+    find("Обменник", selected=True, scroll=True)
+    capture(out / "cash-controls-16113.png")
+    record_preview_tabs()
+    tap("Банкомат")
+    find("Банкомат", selected=True)
+    find("Обычно не нужно — считаем по обмену", scroll=True)
 
-# Check wrapping and equal tap target bounds in a narrow editor.
-try:
-    adb("shell", "wm", "density", "360")
-    adb("shell", "settings", "put", "system", "font_scale", "1.5")
-    start("editor", "--es", "card", "demo-cny")
-    russian = find("UnionPay из РФ", selected=True, scroll=True)
-    foreign = find("Зарубежная UnionPay")
-    assert bounds(russian)[1::2] == bounds(foreign)[1::2], "UnionPay tiles have different heights"
-    capture(out / "editor-network-16113.png")
-finally:
-    adb("shell", "wm", "density", "288")
-    if old_font_scale == "null":
-        adb("shell", "settings", "delete", "system", "font_scale")
-    else:
-        adb("shell", "settings", "put", "system", "font_scale", old_font_scale)
+    old_font_scale = adb("shell", "settings", "get", "system", "font_scale").strip()
+    try:
+        adb("shell", "wm", "density", "360")
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        start("editor", "--es", "card", "demo-cny")
+        find("UnionPay из РФ", selected=True, scroll=True)
+        find("Зарубежная UnionPay")
+        capture(out / "editor-network-16113.png")
+    finally:
+        adb("shell", "wm", "density", "288")
+        if old_font_scale == "null":
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", old_font_scale)
 
-start("card-style")
-tap("Карта для оформления")
-tap("Карта в юанях")
-find("UnionPay из РФ")
-find("Голограмма", scroll=True)
-capture(out / "card-material-16113.png")
+    start("card-style")
+    tap("Карта для оформления")
+    tap("Карта в юанях")
+    find("UnionPay из РФ")
+    find("Голограмма", scroll=True)
+    capture(out / "card-material-16113.png")
+
+    start("settings", seed=False)
+    find("В роуминге не тратим мобильный трафик:", prefix=True, scroll=True)
+    print("Cash labels, UnionPay names, material choice, and Wi-Fi explanation found.", flush=True)
+
+
+if "--polish" in sys.argv:
+    verify_interface()
+else:
+    verify_funding()

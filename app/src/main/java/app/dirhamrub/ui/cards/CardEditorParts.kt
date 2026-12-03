@@ -146,7 +146,7 @@ internal fun NetworkChips(network: CardNetwork?, onChange: (CardNetwork?) -> Uni
                                 .clip(RoundedCornerShape(50))
                                 .border(1.dp, if (selected) colors.accent else colors.line, RoundedCornerShape(50))
                                 .selectable(selected = selected, role = Role.RadioButton) { onChange(if (selected) null else option) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -155,11 +155,9 @@ internal fun NetworkChips(network: CardNetwork?, onChange: (CardNetwork?) -> Uni
                                     else option.fullLabelRes(),
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
-                                style = type.bodyStrong.copy(fontSize = 13.5.sp),
+                                style = type.bodyStrong.copy(fontSize = 13.sp),
                                 color = if (covers(positionIndex)) colors.onAccent else colors.ink,
                                 textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }

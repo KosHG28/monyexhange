@@ -40,7 +40,7 @@ def nodes():
 
 def scroll_down(current):
     for node in current:
-        if node.get("class") != "android.widget.ScrollView":
+        if node.get("scrollable") != "true" and node.get("class") != "android.widget.ScrollView":
             continue
         left, top, right, bottom = bounds(node)
         if bottom - top > 240:

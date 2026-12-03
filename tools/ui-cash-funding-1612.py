@@ -336,23 +336,26 @@ def verify_wallet_editor():
     row = find(card_name)
     find("Карты и наличные")
 
+    # Slow the recording down to make intermediate frames visible on the CI emulator.
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "3")
     remote = "/sdcard/wallet-editor.mp4"
     adb("shell", "rm", "-f", remote)
     recorder = subprocess.Popen(
-        ["adb", "shell", "screenrecord", "--size", "540x1200", "--bit-rate", "2000000", "--time-limit", "5", remote],
+        ["adb", "shell", "screenrecord", "--size", "540x1200", "--bit-rate", "2000000", "--time-limit", "16", remote],
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     try:
         time.sleep(0.8)
         adb("shell", "input", "tap", *center(row))
-        time.sleep(1.4)
+        find("Карта")
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        find("Карты и наличные")
+        find(card_name)
     finally:
-        _, errors = recorder.communicate(timeout=14)
+        _, errors = recorder.communicate(timeout=20)
+        adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
         assert recorder.returncode == 0, errors.decode(errors="replace")
     adb("pull", remote, str(out / "wallet-editor.mp4"))
-    find("Карты и наличные")
-    find(card_name)
 
     start("settings", seed=False)
     tap("Без анимаций", scroll=True)

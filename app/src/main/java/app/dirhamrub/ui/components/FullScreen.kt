@@ -86,6 +86,8 @@ class FullScreenScope internal constructor(
 }
 
 internal const val EDITOR_SURFACE_MOTION_MS = 260
+internal const val EDITOR_SURFACE_EXIT_MS = 240
+private const val EDITOR_SURFACE_SLIDE_FRACTION = 0.06f
 
 /** Fullscreen content with safe insets, either inside the navigation stack or in its own window. */
 @Composable
@@ -153,7 +155,7 @@ fun FullScreen(
         val flightSpec = tween<Float>(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)
         if (closing.value) {
             onExitStarted()
-            val origin = flight?.let { cardFlight?.originOf(it.key) }
+            val origin = flight?.let { cardFlight?.originOf(it.cardId) }
             val target = flight?.target
             if (flight != null && target != null && origin != null && !flight.fallback) {
                 flight.returnOrigin = origin
@@ -193,16 +195,20 @@ fun FullScreen(
             enter = when {
                 reduceMotion || flight != null -> EnterTransition.None
                 editorMotion -> fadeIn(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) { (it * 0.08f).toInt() } +
+                    slideInVertically(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) {
+                        (it * EDITOR_SURFACE_SLIDE_FRACTION).toInt()
+                    } +
                     scaleIn(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing), initialScale = 0.96f)
                 else -> Springs.screenIn
             },
             exit = when {
                 reduceMotion -> ExitTransition.None
                 flight != null -> ExitTransition.None
-                editorMotion -> fadeOut(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) +
-                    slideOutVertically(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing)) { (it * 0.08f).toInt() } +
-                    scaleOut(tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing), targetScale = 0.96f)
+                editorMotion -> fadeOut(tween(EDITOR_SURFACE_EXIT_MS, easing = FastOutSlowInEasing)) +
+                    slideOutVertically(tween(EDITOR_SURFACE_EXIT_MS, easing = FastOutSlowInEasing)) {
+                        (it * EDITOR_SURFACE_SLIDE_FRACTION).toInt()
+                    } +
+                    scaleOut(tween(EDITOR_SURFACE_EXIT_MS, easing = FastOutSlowInEasing), targetScale = 0.96f)
                 else -> Springs.screenOut
             },
         ) { screen() }

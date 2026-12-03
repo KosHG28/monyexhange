@@ -26,8 +26,6 @@ import app.dirhamrub.ui.components.LocalTripSharedTransition
 import app.dirhamrub.ui.components.TripSharedTransition
 import app.dirhamrub.ui.components.PageUnderlay
 import app.dirhamrub.ui.components.CardFlight
-import app.dirhamrub.ui.components.CardFlightKey
-import app.dirhamrub.ui.components.CardFlightSource
 import app.dirhamrub.ui.components.LocalCardFlight
 import app.dirhamrub.ui.components.CardMorph
 import app.dirhamrub.ui.components.SlidePage
@@ -124,6 +122,7 @@ private data class Editing(
     val isNew: Boolean,
     val addPurchase: Currency? = null,
     val fromMain: Boolean = false,
+    val fromWallet: Boolean = false,
     val morph: CardMorph? = null,
     /** Сразу открыть выбор скриншота банка (Pro: ярлык «Чек из скриншота»). */
     val scan: Boolean = false,
@@ -136,12 +135,14 @@ private val editingSaver = listSaver<Editing?, String>(
         if (edit == null) emptyList() else listOf(
             WalletCodec.encode(Wallet(cards = listOf(edit.card))), edit.isNew.toString(), edit.addPurchase?.code.orEmpty(),
             edit.scan.toString(), edit.fromOnboarding.toString(), edit.onboardingAmount?.toPlainString().orEmpty(), edit.fromMain.toString(),
+            edit.fromWallet.toString(),
         )
     },
     restore = { data ->
         WalletCodec.decode(data[0])?.cards?.singleOrNull()?.let { card ->
             Editing(card, data[1].toBoolean(), Currency.byCode(data[2]), scan = data[3].toBoolean(),
-                fromOnboarding = data[4].toBoolean(), onboardingAmount = data[5].toBigDecimalOrNull(), fromMain = data.getOrNull(6).toBoolean())
+                fromOnboarding = data[4].toBoolean(), onboardingAmount = data[5].toBigDecimalOrNull(), fromMain = data.getOrNull(6).toBoolean(),
+                fromWallet = data.getOrNull(7).toBoolean())
         }
     },
 )
@@ -372,11 +373,9 @@ fun DirhamApp(
     val place = remember(state.wallet.spend, state.wallet.place, country) {
         placeOf(state.wallet.spend, state.wallet.place, country)
     }
-    fun editPayment(card: BankCard, source: CardFlightSource, addPurchase: Currency? = null) {
-        val key = CardFlightKey(card.id, source)
-        val morph = if (reduceWelcome) null else cardFlight.originOf(key)?.let { CardMorph(it, key) }
-        editing = Editing(card, isNew = false, fromMain = source == CardFlightSource.CALCULATOR,
-            morph = morph, addPurchase = addPurchase)
+    fun editFromCalculator(card: BankCard, addPurchase: Currency? = null) {
+        val morph = if (reduceWelcome) null else cardFlight.originOf(card.id)?.let { CardMorph(it, card.id) }
+        editing = Editing(card, isNew = false, fromMain = true, morph = morph, addPurchase = addPurchase)
     }
 
     val reduceMotion = LocalReduceMotion.current
@@ -416,8 +415,8 @@ fun DirhamApp(
             onKey = vm::press,
             onSelectCard = vm::selectCard,
             onReorderPayments = vm::reorderPaymentWays,
-            onEditCard = { editPayment(it, CardFlightSource.CALCULATOR) },
-            onAddReceipt = { editPayment(it, CardFlightSource.CALCULATOR, state.wallet.spend) },
+            onEditCard = { editFromCalculator(it) },
+            onAddReceipt = { editFromCalculator(it, state.wallet.spend) },
             onAddCard = { editing = Editing(vm.newCard(), isNew = true, fromMain = true) },
             onSelectLine = vm::setActive,
             onOpenCountries = { currenciesOpen = true },
@@ -493,15 +492,20 @@ fun DirhamApp(
     }
     SlidePage(moneyOpen) {
         BackHandler(enabled = moneyOpen && editing == null) { moneyOpen = false }
-        PageUnderlay(pageOnTop = false, editorOpen = editing?.morph?.key?.source == CardFlightSource.WALLET) {
+        val walletEditorOpen = editing?.fromWallet == true
+        PageUnderlay(
+            pageOnTop = false,
+            editorOnTop = walletEditorOpen && !editorClosing,
+            editorOpen = walletEditorOpen,
+        ) {
             MoneyScreen(
                 state = state,
                 reflectLight = moneyOpen && !showOnboarding && editing == null && !cameraOpen && !cameraFromTile && !proOpen && !cardStyleOpen,
                 actions = MoneyActions(
                     onBack = { moneyOpen = false },
-                    onEditCard = { editPayment(it, CardFlightSource.WALLET) },
-                    onAddCard = { editing = Editing(vm.newCard(), isNew = true) },
-                    onAddCash = { editing = Editing(vm.newCard().copy(kind = CardKind.CASH), isNew = true) },
+                    onEditCard = { editing = Editing(it, isNew = false, fromWallet = true) },
+                    onAddCard = { editing = Editing(vm.newCard(), isNew = true, fromWallet = true) },
+                    onAddCash = { editing = Editing(vm.newCard().copy(kind = CardKind.CASH), isNew = true, fromWallet = true) },
                     onReorder = vm::reorderWallet,
                 ),
             )
@@ -625,7 +629,7 @@ fun DirhamApp(
             addPurchaseFor = e.addPurchase,
             amount = editorState.totals.spend,
             rounding = state.settings.rounding,
-            editorMotion = e.fromMain,
+            editorMotion = e.fromMain || e.fromWallet,
             morph = e.morph,
             onExitStarted = { editorClosing = true },
             pro = state.settings.pro,

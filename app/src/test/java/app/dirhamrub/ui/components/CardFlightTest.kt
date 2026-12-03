@@ -7,21 +7,19 @@ import org.junit.Test
 
 class CardFlightTest {
     @Test
-    fun `the calculator and wallet keep independent origins for the same payment`() {
+    fun `removing one calculator thumbnail preserves other flight origins`() {
         val registry = CardFlight()
-        val calculator = CardFlightKey("payment", CardFlightSource.CALCULATOR)
-        val wallet = CardFlightKey("payment", CardFlightSource.WALLET)
-        val thumbnail = Rect(28f, 250f, 74f, 280f)
-        val walletRow = Rect(14f, 160f, 346f, 244f)
+        val first = Rect(28f, 250f, 74f, 280f)
+        val second = Rect(28f, 310f, 74f, 340f)
 
-        registry.place(calculator) { thumbnail }
-        registry.place(wallet) { walletRow }
-        assertEquals(thumbnail, registry.originOf(calculator))
-        assertEquals(walletRow, registry.originOf(wallet))
+        registry.place("first") { first }
+        registry.place("second") { second }
+        assertEquals(first, registry.originOf("first"))
+        assertEquals(second, registry.originOf("second"))
 
-        registry.place(wallet, null)
-        assertNull(registry.originOf(wallet))
-        assertEquals(thumbnail, registry.originOf(calculator))
+        registry.place("second", null)
+        assertNull(registry.originOf("second"))
+        assertEquals(first, registry.originOf("first"))
     }
 
     @Test

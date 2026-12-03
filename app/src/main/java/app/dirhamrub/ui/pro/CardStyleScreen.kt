@@ -213,7 +213,7 @@ private fun MaterialOptions(draft: BankCard, enabled: Boolean, onPick: (CardMate
             ) {
                 Box(
                     Modifier.size(46.dp, 24.dp).clip(RoundedCornerShape(5.dp))
-                        .cardMaterial(style.forMaterial(material), material, 5.dp, tilt = tilt, swatch = true),
+                        .cardMaterial(style.forMaterial(material), material, 5.dp, tilt = tilt),
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(

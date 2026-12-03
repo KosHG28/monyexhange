@@ -312,7 +312,63 @@ def verify_interface():
     print("Cash labels, UnionPay names, material choice, and Wi-Fi explanation found.", flush=True)
 
 
-if "--polish" in sys.argv:
+def verify_wallet_editor():
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
+    adb("shell", "cmd", "uimode", "night", "yes")
+    card_name = "Карта в юанях"
+
+    start("card-style", "--ez", "receiptDemo", "true")
+    tap("Карта для оформления")
+    tap(card_name)
+    tap("Голограмма", scroll=True)
+    find("Голограмма", selected=True)
+    capture(out / "hologram-style.png")
+    tap("Применить")
+    time.sleep(1.5)
+
+    start("money", seed=False)
+    find(card_name, scroll=True)
+    capture(out / "hologram-wallet.png")
+    tap(card_name)
+    find("Карта")
+    capture(out / "hologram-editor.png")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    row = find(card_name)
+    find("Карты и наличные")
+
+    remote = "/sdcard/wallet-editor.mp4"
+    adb("shell", "rm", "-f", remote)
+    recorder = subprocess.Popen(
+        ["adb", "shell", "screenrecord", "--size", "540x1200", "--bit-rate", "2000000", "--time-limit", "5", remote],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(0.8)
+        adb("shell", "input", "tap", *center(row))
+        time.sleep(1.4)
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    finally:
+        _, errors = recorder.communicate(timeout=14)
+        assert recorder.returncode == 0, errors.decode(errors="replace")
+    adb("pull", remote, str(out / "wallet-editor.mp4"))
+    find("Карты и наличные")
+    find(card_name)
+
+    start("settings", seed=False)
+    tap("Без анимаций", scroll=True)
+    find("Без анимаций", selected=True)
+    start("money", seed=False)
+    tap(card_name)
+    find("Карта")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    find("Карты и наличные")
+    find(card_name)
+    print("Wallet editor opened and returned with animations on and off.", flush=True)
+
+
+if "--wallet-editor" in sys.argv:
+    verify_wallet_editor()
+elif "--polish" in sys.argv:
     verify_interface()
 else:
     verify_funding()

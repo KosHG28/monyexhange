@@ -58,9 +58,10 @@ internal fun PageUnderlay(
         if (reduceMotion) snap() else tween(PAGE_DURATION, easing = FastOutSlowInEasing),
         label = "pageUnderlay",
     )
+    val editorDuration = if (editorOnTop) EDITOR_SURFACE_MOTION_MS else EDITOR_SURFACE_EXIT_MS
     val depth by animateFloatAsState(
         if (editorOnTop && !reduceMotion) 1f else 0f,
-        if (reduceMotion) snap() else tween(EDITOR_SURFACE_MOTION_MS, easing = FastOutSlowInEasing),
+        if (reduceMotion) snap() else tween(editorDuration, easing = FastOutSlowInEasing),
         label = "editorUnderlay",
     )
     val returning by remember { derivedStateOf { slide > 0f || depth > 0f } }

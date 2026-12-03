@@ -25,37 +25,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 
-internal enum class CardFlightSource { CALCULATOR, WALLET }
-
-internal data class CardFlightKey(val cardId: String, val source: CardFlightSource)
-
-/** The same payment can be present on both screens, with a different origin on each. */
+/** Visible calculator thumbnails used as flight origins and return destinations. */
 internal class CardFlight {
-    private val origins = mutableStateMapOf<CardFlightKey, () -> Rect?>()
-    var flying by mutableStateOf<CardFlightKey?>(null)
+    private val origins = mutableStateMapOf<String, () -> Rect?>()
+    var flying by mutableStateOf<String?>(null)
 
-    fun originOf(key: CardFlightKey): Rect? = origins[key]?.invoke()
+    fun originOf(cardId: String): Rect? = origins[cardId]?.invoke()
 
-    internal fun place(key: CardFlightKey, bounds: (() -> Rect?)?) {
-        if (bounds == null) origins.remove(key) else origins[key] = bounds
+    internal fun place(cardId: String, bounds: (() -> Rect?)?) {
+        if (bounds == null) origins.remove(cardId) else origins[cardId] = bounds
     }
 }
 
 internal val LocalCardFlight = staticCompositionLocalOf<CardFlight?> { null }
 
-internal fun Modifier.flightOrigin(cardId: String, source: CardFlightSource = CardFlightSource.CALCULATOR): Modifier = composed {
+internal fun Modifier.flightOrigin(cardId: String): Modifier = composed {
     val flight = LocalCardFlight.current ?: return@composed this
-    val key = CardFlightKey(cardId, source)
-    DisposableEffect(key, flight) { onDispose { flight.place(key, null) } }
+    DisposableEffect(cardId, flight) { onDispose { flight.place(cardId, null) } }
     this
         .onGloballyPositioned { coordinates ->
-            flight.place(key) {
+            flight.place(cardId) {
                 if (!coordinates.isAttached) null else visibleFlightBounds(
                     coordinates.cardFlightBounds(), coordinates.boundsInRoot(),
                 )
             }
         }
-        .graphicsLayer { alpha = if (flight.flying == key) 0f else 1f }
+        .graphicsLayer { alpha = if (flight.flying == cardId) 0f else 1f }
 }
 
 internal fun visibleFlightBounds(bounds: Rect, visible: Rect): Rect? =
@@ -69,7 +64,7 @@ internal fun LayoutCoordinates.cardFlightBounds(): Rect =
  * ([target] — его сообщает сам экран). [progress] 0 — карта на главном, 1 — на месте. Пока летит, превью на экране
  * прячется ([flying]), а поверх всего рисуется [card] — та же карта; ей передаётся, насколько проявить надписи.
  */
-class CardMorph internal constructor(val origin: Rect, internal val key: CardFlightKey) {
+class CardMorph internal constructor(val origin: Rect, internal val cardId: String) {
     var target by mutableStateOf<Rect?>(null)
     var card by mutableStateOf<(@Composable (textAlpha: () -> Float) -> Unit)?>(null)
     internal val progress = Animatable(0f)
@@ -95,8 +90,8 @@ internal fun CardMorphOverlay(morph: CardMorph) {
     if (!morph.flying) return
     val flight = LocalCardFlight.current ?: return
     DisposableEffect(morph) {
-        flight.flying = morph.key
-        onDispose { if (flight.flying == morph.key) flight.flying = null }
+        flight.flying = morph.cardId
+        onDispose { if (flight.flying == morph.cardId) flight.flying = null }
     }
     val density = LocalDensity.current
     val o = morph.returnOrigin ?: morph.origin

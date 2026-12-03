@@ -148,7 +148,7 @@ internal fun Modifier.cardReflection(
     val end by animateColorAsState(style.end, motion(240), label = "cardSurfaceEnd")
     return drawWithCache {
         val background = Brush.linearGradient(listOf(start, end))
-        val finish = cardMaterialLayer(material, radius, tilt, sweep, lightCard = style.isLightCard())
+        val finish = cardMaterialLayer(material, radius, tilt, sweep)
         onDrawBehind {
             drawRect(background)
             finish(this)

@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -36,13 +35,17 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+// Тёмные надписи сохраняют контраст на светлой радужной плёнке.
+private val hologramInk = Color(0xFF0F172A)
+
 internal fun CardStyle.forMaterial(material: CardMaterial): CardStyle = when (material) {
     CardMaterial.CARBON -> copy(
         start = lerp(Color(0xFF242B35), start, 0.28f),
         end = lerp(Color(0xFF111820), end, 0.28f),
         ink = Color.White,
     )
-    CardMaterial.SATIN, CardMaterial.METAL, CardMaterial.HOLOGRAM -> this
+    CardMaterial.HOLOGRAM -> copy(ink = hologramInk, mark = hologramInk.copy(alpha = 0.30f))
+    CardMaterial.SATIN, CardMaterial.METAL -> this
 }
 
 /** Шлифовка: короткие штрихи разной длины, без случайного мерцания при перерисовке. */
@@ -83,17 +86,14 @@ internal fun Modifier.cardMaterial(
     material: CardMaterial,
     radius: Dp,
     tilt: State<Offset>? = null,
-    swatch: Boolean = false,
 ): Modifier = drawWithCache {
     val fill = Brush.linearGradient(listOf(style.start, style.end))
-    val finish = cardMaterialLayer(material, radius, tilt, lightCard = style.isLightCard(), swatch = swatch)
+    val finish = cardMaterialLayer(material, radius, tilt)
     onDrawBehind {
         drawRect(fill)
         finish(this)
     }
 }
-
-internal fun CardStyle.isLightCard(): Boolean = (start.luminance() + end.luminance()) / 2f >= 0.42f
 
 private val hologramColors = listOf(
     Color(0xFF7DD3FC), Color(0xFFC4B5FD), Color(0xFFF9A8D4), Color(0xFFFDE68A), Color(0xFF6EE7B7),
@@ -108,8 +108,6 @@ internal fun CacheDrawScope.cardMaterialLayer(
     radius: Dp,
     tilt: State<Offset>?,
     sweep: State<Float>? = null,
-    lightCard: Boolean = false,
-    swatch: Boolean = false,
 ): DrawScope.() -> Unit {
     if (size.minDimension <= 0f) return {}
     val bounds = size
@@ -207,23 +205,12 @@ internal fun CacheDrawScope.cardMaterialLayer(
             draw
         }
         CardMaterial.HOLOGRAM -> {
-            val opacity = when {
-                swatch -> 0.70f
-                lightCard -> 0.24f
-                else -> 0.20f
-            }
-            val blend = when {
-                swatch -> BlendMode.SrcOver
-                lightCard -> BlendMode.Overlay
-                else -> BlendMode.Screen
-            }
-            val rimAlpha = if (swatch) 0.60f else 0.35f
-            val palette = hologramColors.map { it.copy(alpha = opacity) }
+            val palette = hologramColors.map { it.copy(alpha = 0.70f) }
             val reflection = MovingShader.linear(Offset(1f, 0f), palette)
             val gleam = MovingShader.linear(Offset(1f, 0f),
                 listOf(Color.Transparent, Color.White.copy(alpha = 0.13f), Color.Transparent))
             val rim = Brush.linearGradient(
-                listOf(hologramColors[0], hologramColors[2], hologramColors[3]).map { it.copy(alpha = rimAlpha) },
+                listOf(hologramColors[0], hologramColors[2], hologramColors[3]).map { it.copy(alpha = 0.60f) },
                 end = Offset(bounds.width, bounds.height),
             )
             val draw: DrawScope.() -> Unit = {
@@ -236,8 +223,8 @@ internal fun CacheDrawScope.cardMaterialLayer(
                 val span = normal * (bounds.width * abs(normal.x) + bounds.height * abs(normal.y)) * 0.56f
                 drawRect(depth)
                 val rotation = Math.toDegrees(kotlin.math.atan2(span.y.toDouble(), span.x.toDouble())).toFloat()
-                drawRect(reflection.at(center, span.getDistance(), rotation), blendMode = blend)
-                drawRect(gleam.at(center, span.getDistance() * 0.35f, rotation), blendMode = blend)
+                drawRect(reflection.at(center, span.getDistance(), rotation))
+                drawRect(gleam.at(center, span.getDistance() * 0.35f, rotation))
                 inner.draw(this, rim)
             }
             draw

@@ -126,7 +126,7 @@ fun ProScreen(
                     Text(stringResource(R.string.pro_brand_title), style = type.title.copy(fontSize = 30.sp, lineHeight = 36.sp),
                         color = colors.ink, modifier = Modifier.weight(1f, fill = false).semantics { heading() })
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.pro_badge).uppercase(), style = type.bodyStrong, color = colors.accent,
+                    Text(stringResource(R.string.pro_badge), style = type.bodyStrong, color = colors.accent,
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(colors.accent.copy(alpha = 0.16f))
                             .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 3.dp))

@@ -75,7 +75,7 @@ capture("cash")
 
 adb("shell", "cmd", "uimode", "night", "no")
 start("pro", "--ez", "receiptDemo", "true")
-active = find("Pro активна")
+active = find("PRO активна")
 assert active.get("clickable") != "true", active.attrib
 capture("pro")
 print("Active PRO status has no click action.", flush=True)

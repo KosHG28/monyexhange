@@ -47,12 +47,14 @@ import androidx.compose.ui.unit.sp
 import app.dirhamrub.R
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
+import app.dirhamrub.domain.RuDates
 import app.dirhamrub.domain.wallet.*
 import app.dirhamrub.ui.components.FullScreen
 import app.dirhamrub.ui.components.ScreenBar
 import app.dirhamrub.ui.main.BankCardView
 import app.dirhamrub.ui.main.EmvChip
 import app.dirhamrub.ui.main.MainUiState
+import app.dirhamrub.ui.main.fullLabelRes
 import app.dirhamrub.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -211,7 +213,7 @@ private fun MaterialOptions(draft: BankCard, enabled: Boolean, onPick: (CardMate
             ) {
                 Box(
                     Modifier.size(46.dp, 24.dp).clip(RoundedCornerShape(5.dp))
-                        .cardMaterial(style.forMaterial(material), material, 5.dp, tilt = tilt),
+                        .cardMaterial(style.forMaterial(material), material, 5.dp, tilt = tilt, swatch = true),
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -236,7 +238,9 @@ private fun CardChoice(cards: List<BankCard>, current: BankCard, onPick: (String
             MiniColorCard(current)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text(current.name, style = AppTheme.type.bodyStrong, color = colors.ink)
-                Text(current.currency.code, style = AppTheme.type.caption, color = colors.muted)
+                CardChoiceSubtitle(current)?.let {
+                    Text(it, style = AppTheme.type.caption, color = colors.muted)
+                }
             }
             Text("⌄", color = colors.muted, fontSize = 20.sp)
         }
@@ -249,6 +253,19 @@ private fun CardChoice(cards: List<BankCard>, current: BankCard, onPick: (String
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun CardChoiceSubtitle(card: BankCard): String? {
+    card.paymentNetwork?.let { return stringResource(it.fullLabelRes()) }
+    val transferDate = card.latestTransfer?.date
+    val purchaseDate = card.purchases.asSequence().filter { it.isValid }.maxOfOrNull { it.date }
+    return when {
+        transferDate != null && (purchaseDate == null || transferDate >= purchaseDate) ->
+            stringResource(R.string.style_card_top_up_date, RuDates.short(transferDate))
+        purchaseDate != null -> stringResource(R.string.style_card_purchase_date, RuDates.short(purchaseDate))
+        else -> null
     }
 }
 

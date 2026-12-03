@@ -24,8 +24,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -85,6 +87,7 @@ import app.dirhamrub.domain.wallet.ScannedReceipt
 import app.dirhamrub.domain.wallet.TransferMode
 import app.dirhamrub.domain.wallet.TransferReceipt
 import app.dirhamrub.ui.components.NumberField
+import app.dirhamrub.ui.main.fullLabelRes
 import app.dirhamrub.ui.theme.AppTheme
 import java.math.BigDecimal
 
@@ -107,6 +110,7 @@ internal fun KindSwitch(kind: CardKind, onChange: (CardKind) -> Unit) {
         selected = options.indexOf(kind),
         onSelect = { onChange(options[it]) },
         role = Role.Tab,
+        showCheck = false,
         indicatorAnimation = tween(EDITOR_KIND_MOTION_MS, easing = FastOutSlowInEasing),
     )
 }
@@ -129,7 +133,7 @@ internal fun NetworkChips(network: CardNetwork?, onChange: (CardNetwork?) -> Uni
     SlidingSelection(selectedIndex, colors.accent, modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((rowIndex, row) in NETWORK_ROWS.withIndex()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for ((columnIndex, option) in row.withIndex()) {
                         val positionIndex = rowIndex * 2 + columnIndex
                         val selected = option == network
@@ -137,28 +141,24 @@ internal fun NetworkChips(network: CardNetwork?, onChange: (CardNetwork?) -> Uni
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 44.dp)
+                                .fillMaxHeight()
                                 .then(position(positionIndex))
                                 .clip(RoundedCornerShape(50))
                                 .border(1.dp, if (selected) colors.accent else colors.line, RoundedCornerShape(50))
                                 .selectable(selected = selected, role = Role.RadioButton) { onChange(if (selected) null else option) }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 stringResource(
-                                    when (option) {
-                                        CardNetwork.UNIONPAY -> R.string.network_short_unionpay_ru
-                                        CardNetwork.UNIONPAY_FOREIGN -> R.string.network_short_unionpay_foreign
-                                        CardNetwork.MIR -> R.string.network_mir
-                                        CardNetwork.VISA_MC_FOREIGN -> R.string.network_short_visa_foreign
-                                    },
+                                    if (option == CardNetwork.VISA_MC_FOREIGN) R.string.network_short_visa_foreign
+                                    else option.fullLabelRes(),
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                                 style = type.bodyStrong.copy(fontSize = 13.5.sp),
                                 color = if (covers(positionIndex)) colors.onAccent else colors.ink,
                                 textAlign = TextAlign.Center,
-                                softWrap = false,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -471,6 +471,7 @@ internal fun Hint(text: String) {
  */
 @Composable
 internal fun ManualRatePanel(
+    cash: Boolean,
     on: Boolean,
     onToggle: (Boolean) -> Unit,
     unit: BigDecimal,
@@ -499,7 +500,12 @@ internal fun ManualRatePanel(
     ) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.editor_manual_toggle), style = type.body.copy(fontWeight = FontWeight.Medium), color = colors.ink)
-            Hint(stringResource(if (on) R.string.editor_manual_on_hint else R.string.editor_manual_off_hint))
+            val hint = when {
+                on -> R.string.editor_manual_on_hint
+                cash -> R.string.editor_manual_cash_off_hint
+                else -> R.string.editor_manual_off_hint
+            }
+            Hint(stringResource(hint))
         }
         Spacer(Modifier.width(8.dp))
         Switch(
@@ -576,6 +582,7 @@ internal fun CashSourceSwitch(atm: Boolean, onChange: (Boolean) -> Unit) {
         onSelect = { onChange(it == 1) },
         modifier = Modifier.padding(bottom = 6.dp),
         role = Role.Tab,
+        showCheck = false,
     )
 }
 

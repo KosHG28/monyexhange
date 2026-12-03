@@ -73,11 +73,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import app.dirhamrub.R
+import app.dirhamrub.ui.main.fullLabelRes
 import app.dirhamrub.domain.RuDates
 import app.dirhamrub.domain.wallet.Acceptance
 import app.dirhamrub.domain.wallet.BankCard
 import app.dirhamrub.domain.wallet.CardKind
-import app.dirhamrub.domain.wallet.CardNetwork
 import app.dirhamrub.domain.wallet.Countries
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.sign
@@ -109,17 +109,6 @@ internal fun acceptanceIcon(a: Acceptance?): Int = when (a) {
     Acceptance.NO -> R.drawable.ic_mark_no
     null -> R.drawable.ic_mark_unknown
 }
-
-/** Название платёжной системы в разделе «Карты»: «Visa и Mastercard из РФ». */
-@Composable
-private fun networkName(n: CardNetwork): String = stringResource(
-    when (n) {
-        CardNetwork.UNIONPAY -> R.string.network_unionpay_ru
-        CardNetwork.UNIONPAY_FOREIGN -> R.string.network_unionpay_foreign
-        CardNetwork.MIR -> R.string.network_mir
-        CardNetwork.VISA_MC_FOREIGN -> R.string.network_visa_foreign
-    },
-)
 
 @StringRes
 private fun acceptanceLabel(acceptance: Acceptance?, exchangeOnly: Boolean): Int = when (acceptance) {
@@ -208,11 +197,18 @@ fun CountryGuideScreen(
               }
             }
             Column {
-            Section(stringResource(R.string.guide_networks))
-            Group(CardNetwork.entries.filter { it in guide.networks }) { n ->
-                    val note = guide.networks.getValue(n)
-                    Line(acceptanceIcon(note.acceptance), acceptanceColor(note.acceptance), networkName(n), note.text)
-            }
+                Section(stringResource(R.string.guide_networks))
+                val networks = remember(guide.networks) {
+                    guide.networks.entries.sortedWith(compareBy({ it.value.acceptance }, { it.key }))
+                }
+                Group(networks) { (network, note) ->
+                    Line(
+                        acceptanceIcon(note.acceptance),
+                        acceptanceColor(note.acceptance),
+                        stringResource(network.fullLabelRes()),
+                        note.text,
+                    )
+                }
             }
             // Наличные — зелёной купюрой (без знаков валют), банкоматы — серым, советы — жёлтой лампочкой.
             Items(stringResource(R.string.guide_cash), R.drawable.ic_cash, colors.good, guide.cash)

@@ -66,7 +66,7 @@
     <string name="shortcut_scan_short">Чек из скриншота</string>
     <string name="shortcut_scan_long">Новая карта из скриншота банка</string>
     <string name="shortcut_back_long">Вернуться: %1$s · %2$s</string>
-    <string name="pro_title">Курс по чеку Pro</string>
+    <string name="pro_title">Курс по чеку PRO</string>
     <string name="pro_lead">Больше удобства в каждой поездке</string>
     <string name="pro_f_widget">Виджет на рабочем столе</string>
     <string name="pro_f_widget_sub">Сумма и лучшая карта под рукой</string>
@@ -79,23 +79,23 @@
     <string name="pro_f_icon">Значок на выбор</string>
     <string name="pro_f_icon_sub">Классический, тёмный или золотой</string>
     <string name="pro_promo_label">Промокод</string>
-    <string name="pro_promo_hint">Введите промокод для активации Pro</string>
+    <string name="pro_promo_hint">Введите промокод для активации PRO</string>
     <string name="pro_promo_invalid">Неверный промокод. Проверьте и попробуйте ещё раз.</string>
-    <string name="pro_promo_activate">Активировать Pro</string>
+    <string name="pro_promo_activate">Активировать PRO</string>
     <string name="pro_promo_badge">По промокоду</string>
-    <string name="pro_active">Pro активна</string>
+    <string name="pro_active">PRO активна</string>
     <string name="pro_widget_help">Зажмите свободное место на рабочем столе, откройте «Виджеты» и выберите «Курс по чеку».</string>
     <string name="pro_shortcuts_help">Зажмите значок приложения на рабочем столе. В меню доступны «Чек из скриншота» и возврат в прошлую страну, если вы уже меняли страну.</string>
     <string name="pro_help_close">Понятно</string>
-    <string name="pro_row">Курс по чеку Pro</string>
+    <string name="pro_row">Курс по чеку PRO</string>
     <string name="pro_row_sub">Виджет, плитка и персонализация</string>
     <string name="pro_row_bought">Активна</string>
-    <string name="pro_badge">Pro</string>
+    <string name="pro_badge">PRO</string>
     <string name="settings_dynamic_color">Цвета из обоев</string>
     <string name="settings_dynamic_color_sub">Акцент приложения — под обои</string>
-    <string name="settings_dynamic_color_locked">Акцент под обои — в Pro</string>
+    <string name="settings_dynamic_color_locked">Акцент под обои — в PRO</string>
     <string name="settings_app_icon">Значок приложения</string>
-    <string name="settings_app_icon_locked">Значок приложения · Pro</string>
+    <string name="settings_app_icon_locked">Значок приложения · PRO</string>
     <string name="app_icon_classic">Классический</string>
     <string name="app_icon_dark">Тёмный</string>
     <string name="app_icon_gold">Золотой</string>
@@ -104,7 +104,7 @@
     <string name="shot_close">Закрыть скриншот</string>
     <string name="widget_title">Курс по чеку</string>
     <string name="widget_desc">Лучшая карта и сумма в местной валюте</string>
-    <string name="widget_locked">Виджет — в Pro. Коснитесь, чтобы открыть</string>
+    <string name="widget_locked">Виджет — в PRO. Коснитесь, чтобы открыть</string>
     <string name="widget_best">%1$s · выгоднее всего</string>
     <string name="widget_cbr">По курсу ЦБ</string>
     <string name="widget_unionpay">По курсу UnionPay</string>
@@ -378,8 +378,6 @@
     <string name="guide_report_body">Страна: %1$s (%2$s)\nСведения от: %3$s\n\nЧто изменилось:\n</string>
     <string name="editor_network">Платёжная система</string>
     <string name="editor_network_hint">Нужна справочнику: подскажем, примут ли карту в стране</string>
-    <string name="network_short_unionpay_ru">UnionPay РФ</string>
-    <string name="network_short_unionpay_foreign">UnionPay зарубежная</string>
     <string name="network_short_visa_foreign">Visa/MC зарубежная</string>
     <string name="transfer_mode_last">По последнему</string>
     <string name="transfer_mode_average">В среднем</string>
@@ -394,7 +392,7 @@
 
     <!-- Карты и наличные -->
     <string name="money_no_rate">нет курса для %1$s</string>
-    <string name="money_only_in">платят только в %1$s</string>
+    <string name="money_only_in">оплата только в %1$s</string>
     <string name="money_topped_up">пополнение %1$s</string>
     <string name="money_exchanged">обмен %1$s</string>
     <string name="money_order_hint">Удерживайте и перетаскивайте карточки, чтобы изменить порядок.</string>
@@ -436,7 +434,7 @@
     <string name="country_title">Где вы тратите?</string>
     <string name="settings_section_main">Основные</string>
     <string name="settings_wifi_only">Только по Wi-Fi</string>
-    <string name="settings_wifi_only_sub">В роуминге не тратить мобильный трафик: сами курсы скачиваются только по Wi-Fi</string>
+    <string name="settings_wifi_only_sub">В роуминге не тратим мобильный трафик: курсы скачиваются только по Wi-Fi</string>
     <string name="settings_rounding">Округление итога</string>
     <string name="rounding_none">Без округления</string>
     <string name="rounding_whole">До целых</string>
@@ -450,6 +448,7 @@
     <string name="editor_result_estimate">Пока примерно</string>
     <string name="editor_manual_toggle">Задать курс вручную</string>
     <string name="editor_manual_off_hint">Обычно не нужно — считаем по чекам</string>
+    <string name="editor_manual_cash_off_hint">Обычно не нужно — считаем по обмену</string>
     <string name="editor_manual_on_hint">Чеки не используются, пока включено</string>
     <string name="editor_manual_unit">%1$s =</string>
     <string name="editor_manual_home_hint">%1$s — итоговая валюта, её выбирать не нужно</string>
@@ -570,6 +569,8 @@
     <string name="pro_icon_platinum">Платина</string>
     <string name="style_title">Оформление карты</string>
     <string name="style_card_picker">Карта для оформления</string>
+    <string name="style_card_top_up_date">Пополнение %1$s</string>
+    <string name="style_card_purchase_date">Чек от %1$s</string>
     <string name="style_colors">Цвета карты</string>
     <string name="style_materials">Фактура</string>
     <string name="style_satin">Сатин</string>

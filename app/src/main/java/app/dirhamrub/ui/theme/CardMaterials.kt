@@ -83,9 +83,10 @@ internal fun Modifier.cardMaterial(
     material: CardMaterial,
     radius: Dp,
     tilt: State<Offset>? = null,
+    swatch: Boolean = false,
 ): Modifier = drawWithCache {
     val fill = Brush.linearGradient(listOf(style.start, style.end))
-    val finish = cardMaterialLayer(material, radius, tilt, lightCard = style.isLightCard())
+    val finish = cardMaterialLayer(material, radius, tilt, lightCard = style.isLightCard(), swatch = swatch)
     onDrawBehind {
         drawRect(fill)
         finish(this)
@@ -108,6 +109,7 @@ internal fun CacheDrawScope.cardMaterialLayer(
     tilt: State<Offset>?,
     sweep: State<Float>? = null,
     lightCard: Boolean = false,
+    swatch: Boolean = false,
 ): DrawScope.() -> Unit {
     if (size.minDimension <= 0f) return {}
     val bounds = size
@@ -205,14 +207,23 @@ internal fun CacheDrawScope.cardMaterialLayer(
             draw
         }
         CardMaterial.HOLOGRAM -> {
-            val opacity = if (lightCard) 0.24f else 0.20f
-            val blend = if (lightCard) BlendMode.Overlay else BlendMode.Screen
+            val opacity = when {
+                swatch -> 0.70f
+                lightCard -> 0.24f
+                else -> 0.20f
+            }
+            val blend = when {
+                swatch -> BlendMode.SrcOver
+                lightCard -> BlendMode.Overlay
+                else -> BlendMode.Screen
+            }
+            val rimAlpha = if (swatch) 0.60f else 0.35f
             val palette = hologramColors.map { it.copy(alpha = opacity) }
             val reflection = MovingShader.linear(Offset(1f, 0f), palette)
             val gleam = MovingShader.linear(Offset(1f, 0f),
                 listOf(Color.Transparent, Color.White.copy(alpha = 0.13f), Color.Transparent))
             val rim = Brush.linearGradient(
-                listOf(hologramColors[0], hologramColors[2], hologramColors[3]).map { it.copy(alpha = 0.35f) },
+                listOf(hologramColors[0], hologramColors[2], hologramColors[3]).map { it.copy(alpha = rimAlpha) },
                 end = Offset(bounds.width, bounds.height),
             )
             val draw: DrawScope.() -> Unit = {

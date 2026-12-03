@@ -51,7 +51,7 @@ def capture(name):
     # unique visible content of this changed screen rather than a hidden header.
     if 'settings-look' in name:find(text('Цвета из обоев'))
     elif 'styles-' in name:find(text('Оформление карты'))
-    elif '-bottom-' in name:find(text('Активировать Pro') if 'locked' in name else text('Pro активна'))
+    elif '-bottom-' in name:find(text('Активировать PRO') if 'locked' in name else text('PRO активна'))
     else:find(text('Курс по чеку'))
     with (OUT/(name+'.png')).open('wb') as f:subprocess.run(['adb','exec-out','screencap','-p'],stdout=f,check=True,timeout=30)
 
@@ -89,8 +89,8 @@ try:
         edge(True);capture('pro-locked-bottom-'+theme)
         field=find(lambda n:n.get('class')=='android.widget.EditText',scroll=True)
         tap(field);adb('shell','input','text','KIMCHI')
-        tap(find(lambda n:'Активировать Pro' in n.get('text','') and n.get('enabled')=='true',scroll=True))
-        find(text('Pro активна'),scroll=True)
+        tap(find(lambda n:'Активировать PRO' in n.get('text','') and n.get('enabled')=='true',scroll=True))
+        find(text('PRO активна'),scroll=True)
         edge(False)
         for label in ['Золото','Изумруд','Платина','Классика']:
             tap(control(label,scroll=True));assert chosen(control(label))

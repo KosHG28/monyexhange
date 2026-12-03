@@ -1,5 +1,6 @@
 package app.dirhamrub.ui.main
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,14 @@ import app.dirhamrub.R
 import app.dirhamrub.domain.wallet.BankCard
 import app.dirhamrub.domain.wallet.CardNetwork
 import app.dirhamrub.ui.theme.AppTheme
+
+@StringRes
+internal fun CardNetwork.fullLabelRes(): Int = when (this) {
+    CardNetwork.UNIONPAY -> R.string.network_unionpay_ru
+    CardNetwork.UNIONPAY_FOREIGN -> R.string.network_unionpay_foreign
+    CardNetwork.MIR -> R.string.network_mir
+    CardNetwork.VISA_MC_FOREIGN -> R.string.network_visa_foreign
+}
 
 @Composable
 internal fun EmvChip(ink: Color, modifier: Modifier = Modifier) {

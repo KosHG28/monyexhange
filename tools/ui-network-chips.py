@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 PKG = 'ru.kurspocheku'
 OUT = Path('screens')
-LABELS = {'UnionPay РФ', 'UnionPay зарубежная', 'Visa/MC зарубежная', 'МИР'}
+LABELS = {'UnionPay из РФ', 'Зарубежная UnionPay', 'Visa/MC зарубежная', 'МИР'}
 
 def adb(*args):
     return subprocess.check_output(['adb', *args], text=True, timeout=30)

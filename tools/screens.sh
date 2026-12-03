@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the cash editor and short calculator layout.
+# Check cash drafts, the compact calculator, and card editor and style changes.
 set -euo pipefail
 mkdir -p screens
 exec > >(tee screens/scenario.log) 2>&1
@@ -22,7 +22,7 @@ kill "$android_log_pid" 2>/dev/null || true
 python3 - <<'PY'
 from pathlib import Path
 import struct, zlib
-for name in ('cash-funding-1612.png', 'calculator-compact-16110.png'):
+for name in ('cash-funding-1612.png', 'calculator-compact-16110.png', 'editor-network-16113.png', 'card-material-16113.png'):
     path = Path('screens') / name
     data = path.read_bytes()
     assert data[:8] == b'\x89PNG\r\n\x1a\n', path

@@ -959,7 +959,7 @@ fun CardEditorScreen(
                                 exact -> null
                                 sentCurrency != home && boughtAt.isBlank() && draft.transfer != null && !(cash && atm) ->
                                     stringResource(R.string.editor_result_why_bought, sentCurrency.receiptMark)
-                                else -> basisLabel(auto)
+                                else -> basisLabel(auto, showZeroComparison = false)
                             },
                             exact = exact,
                         )
@@ -970,6 +970,7 @@ fun CardEditorScreen(
                 }
                 // Свой курс — за переключателем; включён — чеки выше свёрнуты.
                 ManualRatePanel(
+                    cash = cash,
                     on = manualOn,
                     onToggle = { manualOn = it },
                     unit = manualUnit,

@@ -31,9 +31,10 @@ fun basisShort(q: CardQuote): String = stringResource(
 
 /** «22,45 ₽ за AED · по чекам · +4,7 % к ЦБ» — как посчитан курс карты. */
 @Composable
-fun basisLabel(q: CardQuote): String {
+fun basisLabel(q: CardQuote, showZeroComparison: Boolean = true): String {
     val basis = basisShort(q)
     val vs = q.vsOfficial?.takeIf { q.basis != RateBasis.OFFICIAL }?.let { signedPercent(it) }
+        ?.takeUnless { !showZeroComparison && it == "0" }
     return if (vs == null) basis else basis + " · " + stringResource(if (q.viaUnionPay) R.string.card_vs_unionpay else R.string.card_vs_official, vs)
 }
 

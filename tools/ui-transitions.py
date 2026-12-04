@@ -126,13 +126,15 @@ def verify_onboarding():
         find(lambda n: n.get('text') == 'Карта CNY')
         find(lambda n: re.fullmatch(r'на .+ ₽ дороже', n.get('text', '')) is not None)
         find(lambda n: n.get('text', '').startswith('Курс: 1 TRY = '))
+        best_amount = find(lambda n: re.sub(r'\s+', ' ', n.get('text', '')) == '≈ 6 036 ₽')
+        debit = re.sub(r'\s+', ' ', best_amount.get('text')).removeprefix('≈ ')
         capture('onboarding-value')
         tap(find(lambda n: n.get('text') == 'Дальше'))
 
         notification = find(lambda n: re.sub(r'\s+', ' ', n.get('text', '')) ==
-                            'Покупка 2 500 TRY · Списано 4 169 ₽')
+                            f'Покупка 2 500 TRY · Списано {debit}')
         assert notification.get('clickable') != 'true'
-        find(lambda n: n.get('text') == 'Курс карты: 1 TRY = 1,67 ₽')
+        find(lambda n: n.get('text') == 'Курс карты: 1 TRY = 2,41 ₽')
         assert not any(n.get('text') == 'Заполнить из скриншота банка' for n in tree().iter('node'))
         capture('onboarding-bank-example')
         tap(find(lambda n: n.get('text') == 'Дальше'))

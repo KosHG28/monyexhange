@@ -59,7 +59,6 @@ import java.math.RoundingMode
 
 private val EXAMPLE_SPEND = Currency.TRY
 private val EXAMPLE_PRICE = BigDecimal(2500)
-private val EXAMPLE_DEBIT = BigDecimal(4169)
 
 /** Рублей за лиру, пока курсов ЦБ ещё нет (первый запуск без сети). */
 private val EXAMPLE_CBR = BigDecimal("1.89")
@@ -67,6 +66,16 @@ private val EXAMPLE_CBR = BigDecimal("1.89")
 /** Реальные курсы карт примера к курсу ЦБ: карта в тенге (+2,3 %) и юаневая UnionPay (+3,1 %). */
 private val BEST_MARKUP = BigDecimal("1.023")
 private val SECOND_MARKUP = BigDecimal("1.031")
+
+internal fun onboardingExampleCbr(official: OfficialRates?): BigDecimal =
+    official?.cross(EXAMPLE_SPEND, Currency.RUB)?.takeIf { it.signum() > 0 } ?: EXAMPLE_CBR
+
+internal class OnboardingPurchaseExample(val cbr: BigDecimal) {
+    private val base = EXAMPLE_PRICE.multiply(cbr, MC)
+    val bestDebit: BigDecimal = base.multiply(BEST_MARKUP, MC).setScale(0, RoundingMode.HALF_UP)
+    val secondDebit: BigDecimal = base.multiply(SECOND_MARKUP, MC).setScale(0, RoundingMode.HALF_UP)
+    val cardRate: BigDecimal = bestDebit.divide(EXAMPLE_PRICE, MC)
+}
 
 /** Прокручиваемое содержимое шага и кнопка внизу экрана. */
 @Composable
@@ -88,13 +97,9 @@ internal fun ColumnScope.StepLayout(button: @Composable () -> Unit, content: @Co
  * с разницей в рублях, ниже курс ЦБ. Курс ЦБ лиры — настоящий, если уже скачан.
  */
 @Composable
-internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Modifier, onNext: () -> Unit) {
+internal fun ColumnScope.ValueStep(example: OnboardingPurchaseExample, enter: (Int) -> Modifier, onNext: () -> Unit) {
     val colors = AppTheme.colors
     val type = AppTheme.type
-    val cbr = official?.cross(EXAMPLE_SPEND, Currency.RUB)?.takeIf { it.signum() > 0 } ?: EXAMPLE_CBR
-    val base = EXAMPLE_PRICE.multiply(cbr, MC)
-    val best = base.multiply(BEST_MARKUP, MC).setScale(0, RoundingMode.HALF_UP)
-    val second = base.multiply(SECOND_MARKUP, MC).setScale(0, RoundingMode.HALF_UP)
     val rub = Currency.RUB.mark
     StepLayout(button = { PrimaryButton(stringResource(R.string.onboarding_next), enter(6), onClick = onNext) }) {
         Title(stringResource(R.string.onboarding_value_title), enter(0))
@@ -128,7 +133,7 @@ internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Mod
             network = CardNetwork.VISA_MC_FOREIGN,
             styleIndex = 0,
             sub = stringResource(R.string.pay_best),
-            sum = "≈ ${Numbers.moneyWhole(best)} $rub",
+            sum = "≈ ${Numbers.moneyWhole(example.bestDebit)} $rub",
             best = true,
             modifier = enter(3),
         )
@@ -137,8 +142,8 @@ internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Mod
             currency = Currency.CNY,
             network = CardNetwork.UNIONPAY,
             styleIndex = 1,
-            sub = stringResource(R.string.pay_dearer, "${Numbers.moneyWhole(second.subtract(best))} $rub"),
-            sum = "≈ ${Numbers.moneyWhole(second)} $rub",
+            sub = stringResource(R.string.pay_dearer, "${Numbers.moneyWhole(example.secondDebit.subtract(example.bestDebit))} $rub"),
+            sum = "≈ ${Numbers.moneyWhole(example.secondDebit)} $rub",
             best = false,
             modifier = enter(4),
         )
@@ -146,7 +151,7 @@ internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Mod
             stringResource(
                 R.string.cbr_line,
                 stringResource(R.string.cbr_label),
-                rateLabel(cbr, EXAMPLE_SPEND, Currency.RUB, approximate = false),
+                rateLabel(example.cbr, EXAMPLE_SPEND, Currency.RUB, approximate = false),
             ),
             style = type.caption.copy(fontSize = 12.5.sp),
             color = colors.muted,
@@ -218,12 +223,17 @@ private fun WayRow(
  * 2. Точный курс — из скриншотов банка: пример извлечённых сумм, результат и нужные чеки.
  */
 @Composable
-internal fun ColumnScope.RulesStep(home: Currency, enter: (Int) -> Modifier, onNext: () -> Unit) {
+internal fun ColumnScope.RulesStep(
+    home: Currency,
+    example: OnboardingPurchaseExample,
+    enter: (Int) -> Modifier,
+    onNext: () -> Unit,
+) {
     val colors = AppTheme.colors
     StepLayout(button = { PrimaryButton(stringResource(R.string.onboarding_next), enter(4), onClick = onNext) }) {
         Title(stringResource(R.string.onboarding_rules_title), enter(0))
         Lead(stringResource(R.string.onboarding_rules_lead), enter(1))
-        BankRateExample(enter(2))
+        BankRateExample(example, enter(2))
         Spacer(Modifier.height(12.dp))
         Column(
             enter(3)
@@ -244,11 +254,10 @@ internal fun ColumnScope.RulesStep(home: Currency, enter: (Int) -> Modifier, onN
 }
 
 @Composable
-private fun BankRateExample(modifier: Modifier) {
+private fun BankRateExample(example: OnboardingPurchaseExample, modifier: Modifier) {
     val colors = AppTheme.colors
     val type = AppTheme.type
     val shape = RoundedCornerShape(16.dp)
-    val rate = EXAMPLE_DEBIT.divide(EXAMPLE_PRICE, MC)
     Column(
         modifier.fillMaxWidth().clip(shape).background(colors.surface).surfaceOutline(shape).padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -267,7 +276,7 @@ private fun BankRateExample(modifier: Modifier) {
                     stringResource(
                         R.string.onboarding_bank_example_amounts,
                         "${Numbers.moneyWhole(EXAMPLE_PRICE)}$NBSP${EXAMPLE_SPEND.code}",
-                        "${Numbers.moneyWhole(EXAMPLE_DEBIT)}$NBSP${Currency.RUB.mark}",
+                        "${Numbers.moneyWhole(example.bestDebit)}$NBSP${Currency.RUB.mark}",
                     ),
                     style = type.bodyStrong.copy(fontSize = 13.sp, lineHeight = 17.sp),
                     color = colors.ink,
@@ -279,7 +288,7 @@ private fun BankRateExample(modifier: Modifier) {
         Text(
             stringResource(
                 R.string.onboarding_bank_example_rate,
-                rateLabel(rate, EXAMPLE_SPEND, Currency.RUB, approximate = false),
+                rateLabel(example.cardRate, EXAMPLE_SPEND, Currency.RUB, approximate = false),
             ),
             style = type.bodyStrong,
             color = colors.good,

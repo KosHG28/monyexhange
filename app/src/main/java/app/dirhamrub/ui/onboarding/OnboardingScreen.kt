@@ -110,6 +110,9 @@ fun OnboardingScreen(
 ) {
     val colors = AppTheme.colors
     val reduceMotion = LocalReduceMotion.current
+    // Обновление ЦБ в фоне не должно менять цифры между первым и вторым шагами.
+    val exampleCbr = rememberSaveable { onboardingExampleCbr(official) }
+    val purchaseExample = remember(exampleCbr) { OnboardingPurchaseExample(exampleCbr) }
     val pager = rememberPagerState(initialPage = startStep.coerceIn(0, STEPS - 1)) { STEPS }
     val scope = rememberCoroutineScope()
     fun go(page: Int) {
@@ -156,8 +159,8 @@ fun OnboardingScreen(
                             .padding(horizontal = 20.dp),
                     ) {
                         when (step) {
-                            0 -> ValueStep(official, enter) { go(1) }
-                            1 -> RulesStep(home, enter) { go(2) }
+                            0 -> ValueStep(purchaseExample, enter) { go(1) }
+                            1 -> RulesStep(home, purchaseExample, enter) { go(2) }
                             else -> SetupStep(
                                 spend = spend,
                                 home = home,

@@ -329,6 +329,7 @@ private fun TypeSwitch(way: PayWay, home: Currency, onChange: (PayWay) -> Unit) 
         onSelect = { onChange(ways[it]) },
         textStyle = AppTheme.type.body.copy(fontSize = 14.sp),
         optionModifier = { Modifier.tripExit(TripExit.CHIPS, it) },
+        showCheck = false,
     )
 }
 

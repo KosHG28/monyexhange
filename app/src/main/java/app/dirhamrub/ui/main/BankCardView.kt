@@ -1,7 +1,6 @@
 package app.dirhamrub.ui.main
 
 import app.dirhamrub.ui.components.*
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.wrapContentSize
 
 import app.dirhamrub.ui.theme.parallaxOf
@@ -213,11 +212,10 @@ internal fun BankCardView(
             Box(Modifier.matchParentSize().then(sharedSurface).clip(cardShape).then(surface)) {
                 if (!cash) PlasticCardMarks(card, style.ink, Modifier.matchParentSize())
             }
-            // Водяной знак валюты карты: при наклоне отстаёт на 6 dp — будто глубже в пластике.
-            val mark = card.currency.mark
-            val tilt = LocalTilt.current
-            val markY = (if (mark.length > 2) 4.dp else 24.dp) - if (vs != null) 16.dp else 0.dp
-            val watermark: @Composable BoxScope.() -> Unit = {
+            if (cash) Box(Modifier.matchParentSize().clip(cardShape)) {
+                val mark = card.currency.mark
+                val tilt = LocalTilt.current
+                val markY = (if (mark.length > 2) 4.dp else 24.dp) - if (vs != null) 16.dp else 0.dp
                 val markStyle = type.hero.copy(fontSize = if (mark.length > 2) 40.sp else 88.sp,
                     lineHeight = 92.sp, letterSpacing = 0.sp)
                 Box(
@@ -238,7 +236,6 @@ internal fun BankCardView(
                     Text(mark, style = markStyle, color = style.mark.copy(alpha = 0.2f), maxLines = 1)
                 }
             }
-            Box(Modifier.matchParentSize().clip(cardShape), content = watermark)
             Column(
                 modifier = Modifier
                     .fillMaxSize()

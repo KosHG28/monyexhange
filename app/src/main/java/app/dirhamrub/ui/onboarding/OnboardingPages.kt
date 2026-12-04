@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,29 +20,38 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.dirhamrub.R
-import app.dirhamrub.ui.main.EmvChip
 import app.dirhamrub.domain.MC
+import app.dirhamrub.domain.NBSP
 import app.dirhamrub.domain.Numbers
+import app.dirhamrub.domain.wallet.BankCard
+import app.dirhamrub.domain.wallet.CardNetwork
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.OfficialRates
-import app.dirhamrub.ui.cards.ScreenshotButton
 import app.dirhamrub.ui.components.fadingScroll
+import app.dirhamrub.ui.components.rateLabel
+import app.dirhamrub.ui.main.CARD_THUMBNAIL_RADIUS
+import app.dirhamrub.ui.main.PAYMENT_THUMBNAIL_HEIGHT
+import app.dirhamrub.ui.main.PAYMENT_THUMBNAIL_WIDTH
+import app.dirhamrub.ui.main.PlasticCardMarks
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.CardPalette
-import app.dirhamrub.ui.theme.CardStyle
+import app.dirhamrub.ui.theme.cardMaterial
+import app.dirhamrub.ui.theme.payRowSurface
 import app.dirhamrub.ui.theme.sheen
+import app.dirhamrub.ui.theme.surfaceOutline
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -49,6 +59,7 @@ import java.math.RoundingMode
 
 private val EXAMPLE_SPEND = Currency.TRY
 private val EXAMPLE_PRICE = BigDecimal(2500)
+private val EXAMPLE_DEBIT = BigDecimal(4169)
 
 /** Рублей за лиру, пока курсов ЦБ ещё нет (первый запуск без сети). */
 private val EXAMPLE_CBR = BigDecimal("1.89")
@@ -99,7 +110,7 @@ internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Mod
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .semantics(mergeDescendants = true) {},
         ) {
-            Text(stringResource(R.string.onboarding_value_price), style = type.caption, color = colors.muted)
+            Text(stringResource(R.string.field_price), style = type.caption, color = colors.muted)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Spacer(Modifier.weight(1f))
                 Text(Numbers.moneyWhole(EXAMPLE_PRICE), style = type.number.copy(fontWeight = FontWeight.Light), color = colors.ink)
@@ -113,82 +124,90 @@ internal fun ColumnScope.ValueStep(official: OfficialRates?, enter: (Int) -> Mod
         }
         Spacer(Modifier.height(8.dp))
         WayRow(
-            style = CardPalette.style(0),
-            badge = stringResource(R.string.onboarding_badge_visa),
-            name = stringResource(R.string.card_default_name, Currency.KZT.code),
-            sub = stringResource(R.string.onboarding_value_best),
+            currency = Currency.KZT,
+            network = CardNetwork.VISA_MC_FOREIGN,
+            styleIndex = 0,
+            sub = stringResource(R.string.pay_best),
             sum = "≈ ${Numbers.moneyWhole(best)} $rub",
             best = true,
             modifier = enter(3),
         )
         Spacer(Modifier.height(8.dp))
         WayRow(
-            style = CardPalette.style(1),
-            badge = stringResource(R.string.onboarding_badge_unionpay),
-            name = stringResource(R.string.card_default_name, Currency.CNY.code),
-            sub = stringResource(R.string.onboarding_value_more, "${Numbers.moneyWhole(second.subtract(best))} $rub"),
+            currency = Currency.CNY,
+            network = CardNetwork.UNIONPAY,
+            styleIndex = 1,
+            sub = stringResource(R.string.pay_dearer, "${Numbers.moneyWhole(second.subtract(best))} $rub"),
             sum = "≈ ${Numbers.moneyWhole(second)} $rub",
             best = false,
             modifier = enter(4),
         )
-        val unit = Numbers.unitFor(cbr)
         Text(
             stringResource(
-                R.string.onboarding_value_cbr,
-                "${Numbers.moneyWhole(unit)} ${EXAMPLE_SPEND.mark}",
-                "${Numbers.rateShort(cbr.multiply(unit, MC))} $rub",
+                R.string.cbr_line,
+                stringResource(R.string.cbr_label),
+                rateLabel(cbr, EXAMPLE_SPEND, Currency.RUB, approximate = false),
             ),
-            style = type.caption.copy(fontSize = 13.sp),
+            style = type.caption.copy(fontSize = 12.5.sp),
             color = colors.muted,
-            textAlign = TextAlign.Center,
             modifier = enter(5)
                 .fillMaxWidth()
-                .padding(top = 12.dp),
+                .padding(vertical = 8.dp),
         )
     }
 }
 
 /** Строка способа оплаты примера: мини-карта с платёжной системой, название, подпись и сумма. */
 @Composable
-private fun WayRow(style: CardStyle, badge: String, name: String, sub: String, sum: String, best: Boolean, modifier: Modifier) {
+private fun WayRow(
+    currency: Currency,
+    network: CardNetwork,
+    styleIndex: Int,
+    sub: String,
+    sum: String,
+    best: Boolean,
+    modifier: Modifier,
+) {
     val colors = AppTheme.colors
     val type = AppTheme.type
+    val name = stringResource(R.string.card_default_name, currency.code)
+    val card = remember(name, currency, network, styleIndex) {
+        BankCard("onboarding-${currency.code}", name, currency, styleIndex, network = network)
+    }
+    val style = CardPalette.style(card)
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (best) colors.goodSoft else colors.surface)
-            .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp)
+            .heightIn(min = 58.dp)
+            .clip(shape)
+            .background(colors.payRowSurface(selected = best, best = best))
+            .surfaceOutline(shape)
+            .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 8.dp)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(width = 42.dp, height = 28.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Brush.linearGradient(listOf(style.start, style.end)))
+                .size(width = PAYMENT_THUMBNAIL_WIDTH, height = PAYMENT_THUMBNAIL_HEIGHT)
+                .clip(RoundedCornerShape(CARD_THUMBNAIL_RADIUS))
+                .cardMaterial(style, card.material, CARD_THUMBNAIL_RADIUS)
                 .sheen(halfWidth = 9.dp),
         ) {
-            EmvChip(style.ink, Modifier.padding(start = 5.dp, top = 5.dp).size(9.dp, 6.dp))
-            Text(
-                badge,
-                style = type.caption.copy(fontSize = 8.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold),
-                color = CardPalette.onCard,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 4.dp, bottom = 3.dp),
-            )
+            PlasticCardMarks(card, style.ink, Modifier.matchParentSize())
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(name, style = type.body.copy(fontWeight = FontWeight.Medium), color = colors.ink, maxLines = 1)
-            Text(sub, style = type.caption.copy(fontSize = 12.5.sp), color = if (best) colors.good else colors.muted)
+            Text(name, style = type.body.copy(fontWeight = FontWeight.Medium), color = colors.ink,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub, style = type.caption, color = if (best) colors.good else colors.muted)
         }
         Spacer(Modifier.width(8.dp))
         Text(
             sum,
-            style = type.number.copy(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.Light),
-            color = if (best) colors.good else colors.ink,
+            style = type.number.copy(fontSize = 19.sp, lineHeight = 23.sp,
+                fontWeight = if (best) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (best) colors.good else colors.muted,
             maxLines = 1,
             softWrap = false,
         )
@@ -196,8 +215,7 @@ private fun WayRow(style: CardStyle, badge: String, name: String, sub: String, s
 }
 
 /**
- * 2. Точный курс — из скриншотов банка: кнопка скриншота (как в настройке карты, здесь только показ) и какие
- * чеки нужны каждому способу оплаты — строки с контурными значками, как в «Чем платить».
+ * 2. Точный курс — из скриншотов банка: пример извлечённых сумм, результат и нужные чеки.
  */
 @Composable
 internal fun ColumnScope.RulesStep(home: Currency, enter: (Int) -> Modifier, onNext: () -> Unit) {
@@ -205,7 +223,7 @@ internal fun ColumnScope.RulesStep(home: Currency, enter: (Int) -> Modifier, onN
     StepLayout(button = { PrimaryButton(stringResource(R.string.onboarding_next), enter(4), onClick = onNext) }) {
         Title(stringResource(R.string.onboarding_rules_title), enter(0))
         Lead(stringResource(R.string.onboarding_rules_lead), enter(1))
-        Box(enter(2)) { ScreenshotButton(null, home, null) }
+        BankRateExample(enter(2))
         Spacer(Modifier.height(12.dp))
         Column(
             enter(3)
@@ -222,6 +240,52 @@ internal fun ColumnScope.RulesStep(home: Currency, enter: (Int) -> Modifier, onN
             RuleRow(R.drawable.ic_card_currency, stringResource(R.string.onboarding_rule_currency_t), stringResource(R.string.onboarding_rule_currency_s), divider = true)
             RuleRow(R.drawable.ic_cash, stringResource(R.string.onboarding_rule_cash_t), stringResource(R.string.onboarding_rule_cash_s), divider = true)
         }
+    }
+}
+
+@Composable
+private fun BankRateExample(modifier: Modifier) {
+    val colors = AppTheme.colors
+    val type = AppTheme.type
+    val shape = RoundedCornerShape(16.dp)
+    val rate = EXAMPLE_DEBIT.divide(EXAMPLE_PRICE, MC)
+    Column(
+        modifier.fillMaxWidth().clip(shape).background(colors.surface).surfaceOutline(shape).padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.surface2)
+                .padding(horizontal = 10.dp, vertical = 7.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_scan), contentDescription = null, tint = colors.muted,
+                modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.onboarding_bank_example_title), style = type.caption, color = colors.muted)
+                Text(
+                    stringResource(
+                        R.string.onboarding_bank_example_amounts,
+                        "${Numbers.moneyWhole(EXAMPLE_PRICE)}$NBSP${EXAMPLE_SPEND.code}",
+                        "${Numbers.moneyWhole(EXAMPLE_DEBIT)}$NBSP${Currency.RUB.mark}",
+                    ),
+                    style = type.bodyStrong.copy(fontSize = 13.sp, lineHeight = 17.sp),
+                    color = colors.ink,
+                )
+            }
+        }
+        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = null, tint = colors.muted,
+            modifier = Modifier.padding(vertical = 3.dp).size(16.dp).rotate(-90f))
+        Text(
+            stringResource(
+                R.string.onboarding_bank_example_rate,
+                rateLabel(rate, EXAMPLE_SPEND, Currency.RUB, approximate = false),
+            ),
+            style = type.bodyStrong,
+            color = colors.good,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.goodSoft)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 

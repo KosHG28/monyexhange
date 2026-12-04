@@ -3,10 +3,13 @@
 import re
 import json
 import subprocess
+import sys
 import time
 import traceback
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+from ui_tree import read_tree
 
 PKG = 'ru.kurspocheku'
 ACT = f'{PKG}/app.dirhamrub.MainActivity'
@@ -18,8 +21,7 @@ def adb(*args):
 
 
 def tree():
-    adb('shell', 'uiautomator', 'dump', '/sdcard/transitions.xml')
-    return ET.fromstring(adb('exec-out', 'cat', '/sdcard/transitions.xml'))
+    return read_tree(adb, '/sdcard/transitions.xml')
 
 
 def find(predicate):
@@ -47,13 +49,13 @@ def motion(enabled, scale=1):
         adb('shell', 'settings', 'put', 'global', setting, str(scale) if enabled else '0')
 
 
-def launch(onboarding=False, demo=True, screen=None, amount=None, spend=None):
+def launch(onboarding=False, demo=True, screen=None, amount=None, spend=None, step=2):
     adb('shell', 'am', 'force-stop', PKG)
     args = ['shell', 'am', 'start', '-W', '-n', ACT]
     if demo:
         args += ['--ez', 'demo', 'true']
     if onboarding:
-        args += ['--es', 'screen', 'onboarding', '--ei', 'step', '2', '--ez', 'nocards', 'true']
+        args += ['--es', 'screen', 'onboarding', '--ei', 'step', str(step), '--ez', 'nocards', 'true']
     if screen:
         args += ['--es', 'screen', screen]
     if amount is not None:
@@ -109,9 +111,46 @@ def finish_with_video(button, middle, after, theme, amount=None, card='Карт�
         adb('pull', f'/sdcard/{name}', str(OUT / name))
         assert (OUT / name).stat().st_size > 1000, 'Запись перехода пуста'
     # Одновременный screencap и screenrecord на программном GPU портил композицию слоёв.
-    video_frame(name, middle)
-    video_frame(name, after, last=True)
+    if middle:
+        video_frame(name, middle)
+    if after:
+        video_frame(name, after, last=True)
     assert_home(amount, card)
+
+
+def verify_onboarding():
+    try:
+        motion(False)
+        adb('shell', 'cmd', 'uimode', 'night', 'yes')
+        launch(onboarding=True, step=0, spend='TRY')
+        find(lambda n: n.get('text') == 'Карта CNY')
+        find(lambda n: re.fullmatch(r'на .+ ₽ дороже', n.get('text', '')) is not None)
+        find(lambda n: n.get('text', '').startswith('Курс: 1 TRY = '))
+        capture('onboarding-value')
+        tap(find(lambda n: n.get('text') == 'Дальше'))
+
+        notification = find(lambda n: re.sub(r'\s+', ' ', n.get('text', '')) ==
+                            'Покупка 2 500 TRY · Списано 4 169 ₽')
+        assert notification.get('clickable') != 'true'
+        find(lambda n: n.get('text') == 'Курс карты: 1 TRY = 1,67 ₽')
+        assert not any(n.get('text') == 'Заполнить из скриншота банка' for n in tree().iter('node'))
+        capture('onboarding-bank-example')
+        tap(find(lambda n: n.get('text') == 'Дальше'))
+
+        find(lambda n: n.get('text') == 'Рублёвая')
+        find(lambda n: n.get('text') == 'Настройте под поездку')
+        capture('onboarding-setup')
+        motion(True, scale=3)
+        button = find(lambda n: n.get('text') == 'Продолжить без чека')
+        finish_with_video(button, None, None, 'rub')
+        print('Все три шага знакомства и переход карты RUB на главный экран проверены.', flush=True)
+    finally:
+        motion(True)
+
+
+if '--onboarding' in sys.argv:
+    verify_onboarding()
+    sys.exit(0)
 
 
 try:

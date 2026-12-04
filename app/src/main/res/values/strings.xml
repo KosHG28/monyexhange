@@ -233,14 +233,11 @@
     <!-- Знакомство -->
     <string name="onboarding_value_title">Сколько на самом деле стоит покупка</string>
     <string name="onboarding_value_lead">Официальный курс ЦБ не учитывает комиссии банков и обменников. Считаем **по вашим чекам** и подсказываем, **чем платить дешевле**.</string>
-    <string name="onboarding_value_price">Цена на ценнике</string>
-    <string name="onboarding_value_best">выгоднее всего</string>
-    <string name="onboarding_value_more">UnionPay · на %1$s дороже</string>
-    <string name="onboarding_value_cbr">Курс ЦБ: %1$s = %2$s</string>
-    <string name="onboarding_badge_visa">V/MC</string>
-    <string name="onboarding_badge_unionpay">UP</string>
     <string name="onboarding_rules_title">Точный курс — из скриншотов банка</string>
     <string name="onboarding_rules_lead">Не нужно вводить курсы вручную: сделайте скриншот уведомления банка — **суммы найдём сами**. Пока чеков нет, считаем по ЦБ с пометкой **«≈»**.</string>
+    <string name="onboarding_bank_example_title">Уведомление банка</string>
+    <string name="onboarding_bank_example_amounts">Покупка %1$s · Списано %2$s</string>
+    <string name="onboarding_bank_example_rate">Курс карты: %1$s</string>
     <string name="onboarding_rule_home_t">Рублёвая карта</string>
     <string name="onboarding_rule_home_other_t">Карта в %1$s</string>
     <string name="onboarding_rule_home_s">Один чек покупки в валюте — считаем по курсу списания</string>

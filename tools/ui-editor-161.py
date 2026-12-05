@@ -202,6 +202,7 @@ def verify_rate_row():
 
 def verify_purchase_alert():
     adb("shell", "cmd", "uimode", "night", "no")
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
     start("main", "--ez", "purchaseAlertDemo", "true")
     warning = "Курс изменился для 2 карт"
     find(warning)
@@ -212,7 +213,22 @@ def verify_purchase_alert():
     no_text("Позже")
     tap(warning)
     find("Позже")
-    tap("Карта в юанях")
+    purchase_row = center(find("Карта в юанях"))
+    remote = "/sdcard/purchase-alert-editor.mp4"
+    adb("shell", "rm", "-f", remote)
+    recording = subprocess.Popen(
+        ["adb", "shell", "screenrecord", "--size", "540x1200", "--time-limit", "5", remote],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    try:
+        time.sleep(0.8)
+        adb("shell", "input", "tap", *purchase_row)
+    finally:
+        _, errors = recording.communicate(timeout=13)
+        assert recording.returncode == 0, errors.decode(errors="replace")
+    video = out / "purchase-alert-editor.mp4"
+    adb("pull", remote, str(video))
+    assert video.stat().st_size > 1000
     find("Списали")
     today = date.fromisoformat(adb("shell", "date", "+%F").strip())
     months = ("января", "февраля", "марта", "апреля", "мая", "июня",

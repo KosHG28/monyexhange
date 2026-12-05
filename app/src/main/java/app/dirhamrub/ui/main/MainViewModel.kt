@@ -54,6 +54,7 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
@@ -78,6 +79,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Одна сумма в трёх валютах: трат, итоговой и выбранной карты (null — курса нет). */
 data class Totals(val spend: BigDecimal, val home: BigDecimal?, val card: BigDecimal?) {
@@ -203,6 +205,8 @@ class MainViewModel(
     private var localGuideJob: Job? = null
     private val historyLoading = HashSet<LocalDate>()
     private val historyWrites = Mutex()
+    private val archiveRequests = HashMap<LocalDate, Deferred<OfficialRates?>>()
+    private val archiveMisses = HashMap<LocalDate, Long>()
     private var purchaseAlertCheck: Job? = null
 
     init {
@@ -339,6 +343,7 @@ class MainViewModel(
      * если её выбрали в списке стран (та же валюта, другая страна — меняется только шапка).
      */
     fun setSpend(currency: Currency, place: String? = null) {
+        val changed = _state.value.wallet.spend != currency
         _state.update { s ->
             if (s.wallet.spend == currency) return@update s.copy(wallet = s.wallet.withSpend(currency, place))
             val source = s.pendingConversion ?: s.reversibleInput()
@@ -358,10 +363,12 @@ class MainViewModel(
                 else -> next.copy(expression = Expression(), pendingConversion = source).resolvePendingConversion()
             }
         }
+        if (changed) checkPurchaseAlerts()
     }
 
     /** Другая итоговая валюта: сумма в валюте трат остаётся. */
     fun setHome(currency: Currency) {
+        val changed = _state.value.wallet.home != currency
         _state.update { s ->
             if (s.wallet.home == currency) s
             else {
@@ -378,6 +385,7 @@ class MainViewModel(
                 ).resolvePendingConversion()
             }
         }
+        if (changed) checkPurchaseAlerts()
     }
 
     /** Быстрая сумма в валюте трат: после «+» подставляется в выражение, иначе заменяет его. */
@@ -406,7 +414,7 @@ class MainViewModel(
             style = current.style, customColor = current.customColor, material = current.material,
         )
         s.copy(wallet = s.wallet.upsert(rebased, s.reference)).resolvePendingConversion()
-    }
+    }.also { if (it) checkPurchaseAlerts() }
 
     suspend fun deleteCard(id: String): Boolean = commitWallet { s ->
         val wallet = s.wallet.remove(id, s.reference)
@@ -524,7 +532,7 @@ class MainViewModel(
         previousLoading = true
         return viewModelScope.launch {
             try {
-                val previous = sources.onDate(current.date.minusDays(1))
+                val previous = archiveOn(current.date.minusDays(1))
                     ?.takeIf { it.date.isBefore(current.date) } ?: return@launch
                 repository.saveOfficialPrevious(current.date, previous.rubPerUnit)
                 _state.update { state ->
@@ -641,14 +649,39 @@ class MainViewModel(
     }
 
     private fun checkPurchaseAlerts() {
-        if (purchaseAlertCheck?.isActive == true) return
+        val s = _state.value
+        val settings = s.settings
+        val fetch = if (RatesPolicy.auto(settings.ratesUpdate) && RatesPolicy.network(Trigger.RESUME, settings.wifiOnly, unmetered())) {
+            refreshReceiptRates(purchasesOnly = true)
+        } else null
+        if (s.purchaseAlertCheckComplete || purchaseAlertCheck?.isActive == true) return
         purchaseAlertCheck = viewModelScope.launch {
-            val settings = _state.value.settings
-            if (RatesPolicy.auto(settings.ratesUpdate) && RatesPolicy.network(Trigger.RESUME, settings.wifiOnly, unmetered())) {
-                refreshReceiptRates(purchasesOnly = true)?.join()
-            }
+            if (fetch != null) withTimeoutOrNull(PURCHASE_ALERT_WAIT_MS) { fetch.join() }
             _state.update { it.copy(purchaseAlertCheckComplete = true) }
         }
+    }
+
+    private suspend fun archiveOn(day: LocalDate, automatic: Boolean = false): OfficialRates? {
+        _state.value.ratesHistory[day]?.let { return it }
+        archiveRequests[day]?.let { return it.await() }
+        val now = System.nanoTime()
+        archiveMisses.values.removeAll { now - it >= ARCHIVE_RETRY_NS }
+        if (automatic && day in archiveMisses) return null
+        val request = viewModelScope.async(start = CoroutineStart.LAZY) {
+            try {
+                val result = try {
+                    sources.onDate(day)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (result == null) archiveMisses[day] = System.nanoTime()
+                else archiveMisses.remove(day)
+                result
+            } finally {
+                archiveRequests.remove(day)
+            }
+        }
+        archiveRequests[day] = request
+        return request.await()
     }
 
     /** Load the exchange tables required by the current receipts. */
@@ -665,13 +698,7 @@ class MainViewModel(
                     val loaded = coroutineScope {
                         batch.map { day ->
                             async {
-                                val rates = try {
-                                    sources.onDate(day)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    null
-                                }
+                                val rates = archiveOn(day, automatic = purchasesOnly)
                                 rates?.let { day to it }
                             }
                         }.awaitAll().filterNotNull()
@@ -746,7 +773,7 @@ class MainViewModel(
         weekLoading = true
         return viewModelScope.launch {
             try {
-                val rates = sources.onDate(target)
+                val rates = archiveOn(target)
                 if (rates != null && _state.value.official?.date?.minusDays(WEEK_DAYS) == target) {
                     repository.saveOfficialWeekAgo(rates)
                     _state.update { if (it.official?.date?.minusDays(WEEK_DAYS) == target) it.copy(officialWeekAgo = rates) else it }
@@ -789,6 +816,8 @@ class MainViewModel(
         private const val WEEK_SLACK_DAYS = 3L
         private const val HISTORY_BATCH = 5
         private const val HISTORY_MAX = 30
+        private const val PURCHASE_ALERT_WAIT_MS = 2_500L
+        private const val ARCHIVE_RETRY_NS = 300_000_000_000L
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {

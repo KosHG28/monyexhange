@@ -95,6 +95,22 @@ data class OfficialRates(
         if (before.signum() == 0) return null
         return now.divide(before, MC).subtract(BigDecimal.ONE, MC).multiply(BigDecimal(100), MC)
     }
+
+    internal fun previousOn(day: LocalDate): OfficialRates? =
+        if (previousRubPerUnit.isNotEmpty() && day == date.minusDays(1)) OfficialRates(day, previousRubPerUnit) else null
+
+    /** Сравниваем с порогом до деления и округления кросс-курсов. */
+    internal fun changeBeyond(earlier: OfficialRates?, from: Currency, to: Currency, threshold: BigDecimal): BigDecimal? {
+        if (earlier == null || !earlier.date.isBefore(date)) return null
+        val nowFrom = rub(from) ?: return null
+        val nowTo = rub(to) ?: return null
+        val beforeFrom = earlier.rub(from) ?: return null
+        val beforeTo = earlier.rub(to) ?: return null
+        val base = beforeFrom.multiply(nowTo)
+        if (base.signum() <= 0 || beforeTo.signum() <= 0) return null
+        val delta = nowFrom.multiply(beforeTo).subtract(base).movePointRight(2)
+        return if (delta.abs() > base.multiply(threshold)) delta.divide(base, MC) else null
+    }
 }
 
 /**

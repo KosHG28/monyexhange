@@ -296,8 +296,7 @@ fun DirhamApp(
         !currenciesOpen && !cameraOpen && !cameraFromTile && editing == null
     val spendCode = state.wallet.spend.code
     val canShowPurchaseSheet = calculatorPlaced && calculatorVisible && !showOnboarding &&
-        navigation.currentState == navigation.targetState && !navigation.isRunning && incomingScreen == null &&
-        purchaseAlerts.isNotEmpty()
+        navigation.currentState == navigation.targetState && !navigation.isRunning && incomingScreen == null
     val canShowLaunchAlert = canShowPurchaseSheet && state.purchaseAlertCheckComplete && !state.ratesLoading &&
         spendCode == launchSpend
     LaunchedEffect(canShowLaunchAlert) {
@@ -305,7 +304,7 @@ fun DirhamApp(
             // Сначала размещаем калькулятор, затем открываем модальное окно.
             withFrameNanos { }
             launchPurchaseAlertShown = true
-            purchaseAlertSheetCurrency = spendCode
+            if (purchaseAlerts.isNotEmpty()) purchaseAlertSheetCurrency = spendCode
         }
     }
     navigation.animateFloat(transitionSpec = {
@@ -720,7 +719,7 @@ fun DirhamApp(
     } // root Box
     } // SharedTransitionLayout
     } // CardFlight
-    if (canShowPurchaseSheet && purchaseAlertSheetCurrency == spendCode) {
+    if (canShowPurchaseSheet && purchaseAlertSheetCurrency == spendCode && purchaseAlerts.isNotEmpty()) {
         PurchaseAlertsSheet(
             alerts = purchaseAlerts,
             onDismiss = { purchaseAlertSheetCurrency = null },

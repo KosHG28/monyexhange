@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
                     noCards = intent.getBooleanExtra(EXTRA_NO_CARDS, false),
                     noAmount = intent.getBooleanExtra(EXTRA_NO_AMOUNT, false),
                     amount = intent.getStringExtra(EXTRA_AMOUNT),
+                    purchaseAlert = intent.getBooleanExtra("purchaseAlertDemo", false),
                 )
             }
         }

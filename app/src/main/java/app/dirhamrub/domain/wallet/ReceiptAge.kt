@@ -19,7 +19,8 @@ object ReceiptAge {
     fun purchaseDates(wallet: Wallet, now: OfficialRates): List<LocalDate> =
         wallet.cards.mapNotNull { card ->
             usedPurchase(card, wallet.spend, wallet.home)?.date?.takeIf {
-                it < now.date && now.cross(wallet.spend, card.currency) != null
+                it < now.date && now.cross(wallet.spend, card.currency) != null &&
+                    now.previousOn(it)?.cross(wallet.spend, card.currency) == null
             }
         }.distinct()
 
@@ -28,9 +29,9 @@ object ReceiptAge {
         return wallet.cards.mapNotNull { card ->
             val purchase = usedPurchase(card, wallet.spend, wallet.home)
                 ?.takeIf { it.date < now.date } ?: return@mapNotNull null
-            val earlier = history[purchase.date] ?: return@mapNotNull null
-            val change = now.trendPercent(earlier, purchase.spend, card.currency) ?: return@mapNotNull null
-            if (change.abs() > CHANGE_THRESHOLD) PurchaseRateAlert(card, purchase, change) else null
+            val earlier = history[purchase.date] ?: now.previousOn(purchase.date)
+            val change = now.changeBeyond(earlier, purchase.spend, card.currency, CHANGE_THRESHOLD) ?: return@mapNotNull null
+            PurchaseRateAlert(card, purchase, change)
         }
     }
 

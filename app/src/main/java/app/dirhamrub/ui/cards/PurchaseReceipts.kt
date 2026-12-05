@@ -1,8 +1,11 @@
 package app.dirhamrub.ui.cards
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -10,11 +13,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
@@ -31,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import app.dirhamrub.R
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
+import app.dirhamrub.domain.RuDates
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.OfficialRates
 import app.dirhamrub.domain.wallet.PurchaseReceipt
@@ -58,6 +68,7 @@ internal class PurchaseDraft(val key: Int, spend: Currency, paid: String, price:
 @Composable
 internal fun PurchaseReceiptFields(
     draft: PurchaseDraft,
+    horizontal: Boolean,
     showErrors: Boolean,
     official: OfficialRates?,
     cardCurrency: Currency,
@@ -68,6 +79,7 @@ internal fun PurchaseReceiptFields(
     val d = draft
     val colors = AppTheme.colors
     val type = AppTheme.type
+    var dateOpen by rememberSaveable(d.key) { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             d.spend.nameRu,
@@ -77,6 +89,13 @@ internal fun PurchaseReceiptFields(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = 2.dp),
         )
+        val dateDescription = stringResource(R.string.purchase_date_description, RuDates.long(d.date))
+        TextButton(
+            onClick = { dateOpen = true },
+            modifier = Modifier.semantics { contentDescription = dateDescription },
+        ) {
+            Text(RuDates.long(d.date), style = type.caption, color = colors.accent)
+        }
         val remove = stringResource(R.string.receipt_remove)
         Icon(
             painterResource(R.drawable.ic_close),
@@ -91,7 +110,7 @@ internal fun PurchaseReceiptFields(
     }
     val paidLabel = stringResource(R.string.receipt_paid)
     val forLabel = stringResource(R.string.receipt_for)
-    FieldPair(
+    FieldPair(horizontal = horizontal,
         first = { m ->
             AmountField(
                 paidLabel, d.paid, { d.paid = it }, paidLabel, m,
@@ -113,8 +132,47 @@ internal fun PurchaseReceiptFields(
         ReceiptRate(Numbers.transferRate(paid.divide(price, MC), cardCurrency.receiptMark, d.spend.receiptMark))
         ReceiptTypo(paid, price, official?.cross(d.spend, cardCurrency))
     }
+    if (dateOpen) {
+        PurchaseDateDialog(d.date, onDismiss = { dateOpen = false }) {
+            d.date = it
+            dateOpen = false
+        }
+    }
 }
 
+@Composable
+private fun PurchaseDateDialog(initial: LocalDate, onDismiss: () -> Unit, onPick: (LocalDate) -> Unit) {
+    val today = LocalDate.now()
+    var input by rememberSaveable(initial) { mutableStateOf(initial.toString()) }
+    val date = remember(input, today) {
+        runCatching { LocalDate.parse(input) }.getOrNull()?.takeUnless { it.isAfter(today) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.purchase_date_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    input,
+                    { input = it.take(10) },
+                    label = { Text(stringResource(R.string.scan_date)) },
+                    singleLine = true,
+                    isError = date == null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    TextButton(onClick = { input = today.toString() }) { Text(stringResource(R.string.purchase_date_today)) }
+                    TextButton(onClick = { input = today.minusDays(1).toString() }) { Text(stringResource(R.string.purchase_date_yesterday)) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { date?.let(onPick) }, enabled = date != null) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        containerColor = AppTheme.colors.surface,
+    )
+}
 /** Сумма в поле есть и она больше нуля. */
 private fun filled(text: String): Boolean = Numbers.parse(text)?.let { it.signum() > 0 } == true
 

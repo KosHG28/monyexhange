@@ -30,7 +30,15 @@ import java.time.LocalDate
 object Demo {
     fun allowed(context: Context): Boolean = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
-    suspend fun seed(repository: WalletRepository, spendCode: String? = null, selected: String? = null, noCards: Boolean = false, noAmount: Boolean = false, amount: String? = null) {
+    suspend fun seed(
+        repository: WalletRepository,
+        spendCode: String? = null,
+        selected: String? = null,
+        noCards: Boolean = false,
+        noAmount: Boolean = false,
+        amount: String? = null,
+        purchaseAlert: Boolean = false,
+    ) {
         val spend = Currency.byCode(spendCode) ?: Currency.AED
         val today = LocalDate.now()
         val day = today.minusDays(3)
@@ -108,6 +116,9 @@ object Demo {
                 },
             ),
         )
+        if (purchaseAlert) {
+            repository.saveRatesHistory(mapOf(day to now.copy(date = day, rubPerUnit = now.rubPerUnit + (Currency.AED to bd("20.95")))))
+        }
         // Настройки по умолчанию (без быстрых сумм) — как у нового пользователя.
         repository.saveSettings(AppSettings())
     }

@@ -230,16 +230,18 @@ class MarketRefreshTest {
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 
-    @Test fun `launch with a current table loads the latest purchases before the grouped warning`() = runTest {
+    @Test fun `launch bounds archive waiting and currency changes load the new receipt date`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val store = ViewModelStore()
         try {
             val last = day.minusDays(2)
             val previous = day.minusDays(4)
+            val dollarDay = day.minusDays(3)
             val purchases = listOf(
                 PurchaseReceipt(Currency.EUR, BigDecimal("87"), BigDecimal.ONE, previous),
                 PurchaseReceipt(Currency.EUR, BigDecimal("87"), BigDecimal.ONE, last),
+                PurchaseReceipt(Currency.USD, BigDecimal("77"), BigDecimal.ONE, dollarDay),
             )
             val walletWithReceipts = wallet.copy(cards = listOf(card.copy(purchases = purchases)))
             val settings = preferences().also { it.updateData { p ->
@@ -254,7 +256,10 @@ class MarketRefreshTest {
             ))
             val fetch = CompletableDeferred<Unit>()
             val source = Sources().apply {
-                archive = mapOf(last to OfficialRates(last, mapOf(Currency.EUR to BigDecimal("87"))))
+                archive = mapOf(
+                    last to OfficialRates(last, mapOf(Currency.EUR to BigDecimal("87"))),
+                    dollarDay to OfficialRates(dollarDay, mapOf(Currency.USD to BigDecimal("77"))),
+                )
                 waitForArchive = { fetch.await() }
             }
             val vm = MainViewModel(WalletRepository(settings, MemoryPreferences(), market, dispatcher),
@@ -264,6 +269,12 @@ class MarketRefreshTest {
             assertEquals(0, source.calls)
             assertEquals(listOf(last), source.archiveRequests)
             assertFalse(vm.navigation.value.purchaseAlertCheckComplete)
+            vm.onResume()
+            advanceTimeBy(2_501)
+            runCurrent()
+            assertTrue(vm.navigation.value.purchaseAlertCheckComplete)
+            assertEquals(listOf(last), source.archiveRequests)
+            assertTrue(vm.navigation.value.ratesHistory.isEmpty())
             fetch.complete(Unit)
             runCurrent()
             val ready = vm.navigation.value
@@ -273,6 +284,12 @@ class MarketRefreshTest {
             vm.onResume()
             runCurrent()
             assertEquals(listOf(last), source.archiveRequests)
+            vm.setSpend(Currency.USD)
+            runCurrent()
+            val switched = vm.navigation.value
+            assertEquals(listOf(last, dollarDay), source.archiveRequests)
+            assertEquals(dollarDay,
+                ReceiptAge.purchaseAlerts(switched.wallet, switched.official, switched.ratesHistory).single().purchase.date)
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 

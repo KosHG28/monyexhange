@@ -244,26 +244,30 @@ private object Grouping : VisualTransformation {
     }
 }
 
-/** Два поля в ряд, если каждому хватает [PAIR_MIN]; на узком экране — одно под другим. */
+/** На экране знакомства доступная ширина зависит от текущего блока. */
 @Composable
 internal fun FieldPair(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth >= PAIR_MIN * 2 + PAIR_GAP) {
-            Row(horizontalArrangement = Arrangement.spacedBy(PAIR_GAP), verticalAlignment = Alignment.Top) {
-                first(Modifier.weight(1f))
-                second(Modifier.weight(1f))
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(PAIR_GAP)) {
-                first(Modifier.fillMaxWidth())
-                second(Modifier.fillMaxWidth())
-            }
+    BoxWithConstraints(Modifier.fillMaxWidth()) { FieldPair(maxWidth >= MinimumFieldPairWidth, first, second) }
+}
+
+/** Редактор измеряет доступную ширину один раз для всех пар. */
+@Composable
+internal fun FieldPair(horizontal: Boolean, first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    if (horizontal) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PAIR_GAP), verticalAlignment = Alignment.Top) {
+            first(Modifier.weight(1f))
+            second(Modifier.weight(1f))
+        }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(PAIR_GAP)) {
+            first(Modifier.fillMaxWidth())
+            second(Modifier.fillMaxWidth())
         }
     }
 }
 
-private val PAIR_MIN = 140.dp
 private val PAIR_GAP = 8.dp
+internal val MinimumFieldPairWidth = 140.dp * 2 + PAIR_GAP
 
 /** «+ Новое пополнение», «+ Чек покупки» — отдельная строка 48 dp, отступ сверху 12 dp: не промахнуться. */
 @Composable

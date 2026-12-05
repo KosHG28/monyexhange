@@ -3,6 +3,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import date, timedelta
 from pathlib import Path
 
 from ui_tree import read_tree
@@ -197,6 +198,42 @@ def verify_rate_row():
         else:
             adb("shell", "settings", "put", "system", "font_scale", previous_font_scale)
     print("Payment spacing, keypad actions, AMOLED and a short window with 1.4× text verified.", flush=True)
+
+
+def verify_purchase_alert():
+    adb("shell", "cmd", "uimode", "night", "no")
+    start("main", "--ez", "purchaseAlertDemo", "true")
+    warning = "Курс изменился для 2 карт"
+    find(warning)
+    find("Карта в тенге")
+    find("Карта в юанях")
+    capture(out / "purchase-alert.png")
+    tap("Позже")
+    no_text("Позже")
+    tap(warning)
+    find("Позже")
+    tap("Карта в юанях")
+    find("Списали")
+    today = date.fromisoformat(adb("shell", "date", "+%F").strip())
+    months = ("января", "февраля", "марта", "апреля", "мая", "июня",
+              "июля", "августа", "сентября", "октября", "ноября", "декабря")
+    tap(f"Дата покупки: {today.day} {months[today.month - 1]}")
+    find("Дата покупки")
+    tap("Вчера")
+    yesterday = today - timedelta(days=1)
+    find(yesterday.isoformat())
+    capture(out / "purchase-date.png")
+    tap("Сохранить")
+    find(f"Дата покупки: {yesterday.day} {months[yesterday.month - 1]}")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    find(warning)
+    no_text("Позже")
+    print("Grouped alerts, reopening the sheet, the targeted new receipt and editing its date verified.", flush=True)
+
+
+if "--purchase-alert" in sys.argv:
+    verify_purchase_alert()
+    sys.exit(0)
 
 
 if "--rate-row" in sys.argv:

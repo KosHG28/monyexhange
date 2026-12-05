@@ -50,6 +50,20 @@ class ReceiptAgeTest {
     }
 
     @Test
+    fun `ровно 2 процента в кросс-курсе иены к тенге не дают предупреждение`() {
+        val before = mapOf(Currency.JPY to bd("0.598802"), Currency.KZT to bd("0.253959"))
+        val todayRates = OfficialRates(today, before + (Currency.JPY to bd("0.58682596")), previousRubPerUnit = before)
+        val yesterday = today.minusDays(1)
+        val card = yuan(yesterday).copy(currency = Currency.KZT,
+            purchases = listOf(PurchaseReceipt(Currency.JPY, bd("423"), bd("1000"), yesterday)))
+        val wallet = Wallet(spend = Currency.JPY, cards = listOf(card))
+        assertTrue(ReceiptAge.purchaseAlerts(wallet, todayRates, emptyMap()).isEmpty())
+        assertTrue(ReceiptAge.purchaseDates(wallet, todayRates).isEmpty())
+        val falling = todayRates.copy(rubPerUnit = before + (Currency.JPY to bd("0.58")))
+        assertEquals(-1, ReceiptAge.purchaseAlerts(wallet, falling, emptyMap()).single().change.signum())
+    }
+
+    @Test
     fun `старый чек пополнения`() {
         // Пополнение юанями за рубли месяц назад, юань с тех пор подорожал на 3 %.
         val cnyThen = OfficialRates(old, mapOf(Currency.AED to bd("21.97"), Currency.CNY to bd("11.08")))

@@ -37,6 +37,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -494,6 +495,8 @@ fun CardEditorScreen(
               haptics.play(Haptic.REJECT)
           }
       }
+      BoxWithConstraints(Modifier.fillMaxSize()) {
+      val horizontalPairs = maxWidth - (EditorListPadding + RateSegmentPadding) * 2 >= MinimumFieldPairWidth
       Column(Modifier.fillMaxSize()) {
         val editorScroll = rememberLazyListState(
             initialFirstVisibleItemIndex = if (addPurchaseFor != null && !cash && !manualOn) {
@@ -573,7 +576,7 @@ fun CardEditorScreen(
                 .pointerInput(Unit) { detectTapGestures(onTap = { focus.clearFocus() }) }
                 .finishCascadeOnTouch(cascade)
                 .fadingEdges(editorScroll, edge = 0.dp, bottomEdge = 32.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            contentPadding = PaddingValues(start = EditorListPadding, end = EditorListPadding, bottom = 12.dp),
         ) {
           item(key = "main") {
             Column {
@@ -771,7 +774,7 @@ fun CardEditorScreen(
                         } else {
                             val gotAtm = stringResource(R.string.receipt_atm_got)
                             val paidAtm = stringResource(R.string.receipt_atm_paid)
-                            FieldPair(
+                            FieldPair(horizontal = horizontalPairs,
                                 first = { m ->
                                     AmountField(
                                         gotAtm, got, { got = it }, gotAtm, m,
@@ -831,7 +834,7 @@ fun CardEditorScreen(
                         )
                         val sentLabel = stringResource(if (cash) R.string.receipt_gave else R.string.receipt_sent)
                         val gotLabel = stringResource(if (cash) R.string.receipt_received else R.string.receipt_got)
-                        FieldPair(
+                        FieldPair(horizontal = horizontalPairs,
                             first = { m ->
                                 AmountField(
                                     sentLabel, sent, { sent = it }, sentLabel, m,
@@ -931,7 +934,7 @@ fun CardEditorScreen(
             itemsIndexed(purchases, key = { _, draft -> "purchase-${draft.key}" }) { index, entry ->
                 EditorRateSegment {
                     if (index > 0) Spacer(Modifier.height(10.dp))
-                    PurchaseReceiptFields(entry, showErrors, official, currency, spend, pick) { purchases.remove(entry) }
+                    PurchaseReceiptFields(entry, horizontalPairs, showErrors, official, currency, spend, pick) { purchases.remove(entry) }
                 }
             }
           }
@@ -1032,6 +1035,7 @@ fun CardEditorScreen(
                 },
             )
         }
+      }
       }
     }
     bankReview?.let { review ->
@@ -1166,6 +1170,9 @@ private class FundingDraft(
     }
 }
 
+private val EditorListPadding = 16.dp
+private val RateSegmentPadding = 14.dp
+
 @Composable
 private fun EditorRateSegment(
     modifier: Modifier = Modifier,
@@ -1185,7 +1192,7 @@ private fun EditorRateSegment(
             }
         }
         .surfaceOutline(shape)
-        .padding(start = 14.dp, end = 14.dp, top = if (top) 12.dp else 0.dp, bottom = if (bottom) 14.dp else 0.dp),
+        .padding(start = RateSegmentPadding, end = RateSegmentPadding, top = if (top) 12.dp else 0.dp, bottom = if (bottom) 14.dp else 0.dp),
         content = content,
     )
 }

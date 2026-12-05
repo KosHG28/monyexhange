@@ -649,4 +649,8 @@
     <string name="purchase_alert_change">%1$s %2$s%%</string>
     <string name="purchase_alert_over_threshold">&gt; 2</string>
     <string name="purchase_alert_later">Позже</string>
+    <string name="purchase_date_title">Дата покупки</string>
+    <string name="purchase_date_description">Дата покупки: %1$s</string>
+    <string name="purchase_date_today">Сегодня</string>
+    <string name="purchase_date_yesterday">Вчера</string>
 </resources>

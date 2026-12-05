@@ -91,6 +91,16 @@ internal fun AppColors.rateChangeColor(rising: Boolean): Color = when {
     else -> Color(0xFF2E9E5B)
 }
 
+internal val AppColors.keypadDestructiveInk: Color
+    get() = if (isDark) Color(0xFFFF7B72) else Color(0xFFE05252)
+
+internal val AppColors.keypadOperatorSurface: Color
+    get() = when {
+        !isDark -> surface2
+        bg == BlackColors.bg -> lerp(surface, bg, 0.22f)
+        else -> Color(0xFF242933)
+    }
+
 val LocalAppColors = staticCompositionLocalOf { LightColors }
 
 /** Оформление «банковской» карты: градиент, водяной знак, чип. Одинаково в обеих темах. */

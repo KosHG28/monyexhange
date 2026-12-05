@@ -11,6 +11,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,10 +36,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -59,6 +61,8 @@ import app.dirhamrub.R
 import app.dirhamrub.domain.Key
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.Haptic
+import app.dirhamrub.ui.theme.keypadDestructiveInk
+import app.dirhamrub.ui.theme.keypadOperatorSurface
 import app.dirhamrub.ui.theme.rememberHaptics
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.HighFrameRate
@@ -102,21 +106,26 @@ fun Keypad(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val w = (maxWidth - KEY_GAP * 3) / 4
         val tall = h * 2 + KEY_GAP
-        val ops = if (colors.isDark) lerp(colors.surface, colors.bg, 0.22f) else colors.surface2
+        val ops = colors.keypadOperatorSurface
+        val destructive = colors.keypadDestructiveInk
         Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP)) {
             Row(Modifier.tripMainEnter(TripEnter.KEYPAD, 0), horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
                 KeyBase(stringResource(R.string.key_clear), ops, Modifier.size(w, h), onClick = { onKey(Key.Clear) }) {
-                    Text("C", style = AppTheme.type.key.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold), color = colors.muted)
+                    Text(
+                        "C",
+                        style = AppTheme.type.key.copy(fontSize = 20.sp, fontWeight = FontWeight.Normal),
+                        color = destructive,
+                    )
                 }
                 IconKey(R.drawable.ic_times, stringResource(R.string.key_times), ops, Modifier.size(w, h)) { onKey(Key.Times) }
                 IconKey(R.drawable.ic_minus, stringResource(R.string.key_minus), ops, Modifier.size(w, h)) { onKey(Key.Minus) }
-                IconKey(
-                    R.drawable.ic_backspace_line,
+                KeyBase(
                     stringResource(R.string.key_backspace),
                     ops,
                     Modifier.size(w, h),
                     onLongClick = { onKey(Key.Clear) },
-                ) { onKey(Key.Backspace) }
+                    onClick = { onKey(Key.Backspace) },
+                ) { BackspaceIcon(destructive) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(KEY_GAP)) {
                 Column(verticalArrangement = Arrangement.spacedBy(KEY_GAP)) {
@@ -263,6 +272,36 @@ private fun IconKey(
 ) {
     KeyBase(description, background, modifier, onLongClick = onLongClick, longClickLabel = longClickLabel, longTap = longTap, onClick = onClick) {
         Icon(painterResource(icon), contentDescription = null, tint = AppTheme.colors.ink, modifier = Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun BackspaceIcon(color: Color) {
+    Canvas(Modifier.size(width = 24.dp, height = 16.dp)) {
+        val stroke = 1.6.dp.toPx()
+        val inset = stroke / 2f
+        val middle = size.height / 2f
+        val shoulder = size.width * 0.30f
+        val right = size.width - inset
+        val bottom = size.height - inset
+        val outline = Path().apply {
+            moveTo(inset, middle)
+            lineTo(shoulder, inset)
+            lineTo(right, inset)
+            lineTo(right, bottom)
+            lineTo(shoulder, bottom)
+            close()
+        }
+        drawPath(outline, color, style = Stroke(
+            width = stroke,
+            pathEffect = PathEffect.cornerPathEffect(2.5.dp.toPx()),
+        ))
+        val center = size.width * 0.58f
+        val arm = 2.6.dp.toPx()
+        drawLine(color, Offset(center - arm, middle - arm), Offset(center + arm, middle + arm),
+            strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(color, Offset(center + arm, middle - arm), Offset(center - arm, middle + arm),
+            strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the onboarding example, then the rate row and the empty wallet action.
+# Check the payment list spacing and keypad in the three themes.
 set -euo pipefail
 mkdir -p screens
 exec > >(tee screens/scenario.log) 2>&1
@@ -17,15 +17,13 @@ adb shell wm density 288
 adb logcat -b crash -c
 timeout 180s adb logcat -b crash -b main -b system -v brief AndroidRuntime:E libc:F DEBUG:F OpenGLRenderer:E '*:S' > screens/app-log.txt 2>&1 &
 android_log_pid=$!
-python3 tools/ui-transitions.py --onboarding
 python3 tools/ui-editor-161.py --rate-row
 kill "$android_log_pid" 2>/dev/null || true
 python3 - <<'PY'
 from pathlib import Path
 import struct, zlib
 for name in (
-    'onboarding-value.png', 'onboarding-bank-example.png', 'onboarding-setup.png',
-    'rate-row-empty.png', 'rate-row-one-card.png', 'rate-row-filled.png',
+    'rate-row-empty.png', 'rate-row-one-card.png', 'rate-row-filled.png', 'keypad-amoled.png',
 ):
     path = Path('screens') / name
     data = path.read_bytes()

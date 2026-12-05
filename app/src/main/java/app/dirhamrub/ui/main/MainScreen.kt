@@ -241,7 +241,6 @@ fun MainScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .fadingScroll(paymentsScroll),
-            verticalArrangement = Arrangement.Bottom,
         ) {
           if (tight) priceBlock()
           Column(Modifier.padding(horizontal = 16.dp)) {

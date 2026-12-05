@@ -122,11 +122,19 @@ def check_rate_row(prefix):
     return rate
 
 
+def check_payment_spacing(first_row, input_label="Цена на ценнике:"):
+    price = find(input_label, prefix=True)
+    gap = bounds(first_row)[1] - bounds(price)[3]
+    _, keypad_top, _, keypad_bottom = bounds(find("7"))
+    assert 0 <= gap < keypad_bottom - keypad_top, f"Unexpected gap after the amount field: {gap}px"
+
+
 def verify_rate_row():
     adb("shell", "settings", "put", "global", "animator_duration_scale", "0")
-    adb("shell", "cmd", "uimode", "night", "yes")
+    adb("shell", "cmd", "uimode", "night", "no")
     start("main", "--es", "spend", "JPY", "--ez", "nocards", "true")
     hint = find(empty_hint)
+    check_payment_spacing(hint)
     rate = check_rate_row("100 JPY = ")
     assert bounds(hint)[3] < bounds(rate)[1]
     capture(out / "rate-row-empty.png")
@@ -140,17 +148,55 @@ def verify_rate_row():
     tap("Карта")
     tap("Сохранить")
     find("Карта ", prefix=True)
+    tap("Итог:", prefix=True)
+    tap("Очистить")
+    tap("7")
+    tap("8")
+    tap("Стереть.", prefix=True)
+    find("Сколько у вас: 7 RUB")
+    x, y = center(find("Стереть.", prefix=True))
+    adb("shell", "input", "swipe", x, y, x, y, "750")
+    check_payment_spacing(find("Карта ", prefix=True), input_label="Сколько у вас: 0 RUB")
     check_rate_row("100 JPY = ")
     no_text(empty_hint)
     capture(out / "rate-row-one-card.png")
 
+    adb("shell", "cmd", "uimode", "night", "yes")
     start("main")
+    check_payment_spacing(find("Наличные AED", prefix=True))
     find("Карта в тенге", prefix=True)
     find("Карта в юанях", prefix=True)
     check_rate_row("1 AED = ")
     no_text(empty_hint)
     capture(out / "rate-row-filled.png")
-    print("The same rate row appeared with zero, one and several cards. The empty hint opened the editor.", flush=True)
+
+    start("pro", "--ez", "receiptDemo", "true", seed=False)
+    find("AMOLED", scroll=True)
+    switch = next(
+        node for node in nodes()
+        if node.get("checkable") == "true" and any("AMOLED" in labels(child) for child in node.iter("node"))
+    )
+    adb("shell", "input", "tap", *center(switch))
+    find("AMOLED", selected=True)
+    start("main", seed=False)
+    check_rate_row("1 AED = ")
+    capture(out / "keypad-amoled.png")
+
+    previous_font_scale = adb("shell", "settings", "get", "system", "font_scale").strip()
+    try:
+        adb("shell", "wm", "size", "720x960")
+        adb("shell", "settings", "put", "system", "font_scale", "1.4")
+        start("main", seed=False)
+        find("Цена на ценнике:", prefix=True)
+        find("7")
+        find("0")
+    finally:
+        adb("shell", "wm", "size", "720x1600")
+        if previous_font_scale == "null":
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", previous_font_scale)
+    print("Payment spacing, keypad actions, AMOLED and a short window with 1.4× text verified.", flush=True)
 
 
 if "--rate-row" in sys.argv:

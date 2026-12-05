@@ -1,6 +1,7 @@
 """Review the editor transition, wallet, calculator and rate sources on Android."""
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -108,18 +109,68 @@ def no_text(label):
 
 
 out = Path("screens")
+empty_hint = "Добавьте карту или наличные — посчитаем по их курсу. Пока — по курсу ЦБ"
+
+
+def check_rate_row(prefix):
+    rate = find(prefix, prefix=True)
+    keypad = find("7")
+    assert bounds(rate)[3] < bounds(keypad)[1], "The rate row must sit above the keypad"
+    current = nodes()
+    assert not any("за неделю" in label for node in current for label in labels(node))
+    assert not any("Добавить карту или наличные" in labels(node) for node in current)
+    return rate
+
+
+def verify_rate_row():
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "0")
+    adb("shell", "cmd", "uimode", "night", "yes")
+    start("main", "--es", "spend", "JPY", "--ez", "nocards", "true")
+    hint = find(empty_hint)
+    rate = check_rate_row("100 JPY = ")
+    assert bounds(hint)[3] < bounds(rate)[1]
+    capture(out / "rate-row-empty.png")
+
+    tap(empty_hint)
+    find("Новая карта")
+    find("Карта", selected=True)
+    tap("Наличные")
+    find("Новые наличные")
+    find("Наличные", selected=True)
+    tap("Карта")
+    tap("Сохранить")
+    find("Карта ", prefix=True)
+    check_rate_row("100 JPY = ")
+    no_text(empty_hint)
+    capture(out / "rate-row-one-card.png")
+
+    start("main")
+    find("Карта в тенге", prefix=True)
+    find("Карта в юанях", prefix=True)
+    check_rate_row("1 AED = ")
+    no_text(empty_hint)
+    capture(out / "rate-row-filled.png")
+    print("The same rate row appeared with zero, one and several cards. The empty hint opened the editor.", flush=True)
+
+
+if "--rate-row" in sys.argv:
+    try:
+        verify_rate_row()
+    finally:
+        adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
+    sys.exit(0)
+
+
 adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
 adb("shell", "cmd", "uimode", "night", "yes")
 start("main")
 find("Наличные AED", prefix=True)
 find("Итог:", prefix=True)
-add = find("Добавить карту или наличные")
-assert not add.get("text"), "A filled wallet must use an icon instead of the large add row"
-rate = find("Курс ЦБ:", prefix=True)
-assert bounds(rate)[1] < int(center(add)[1]) < bounds(rate)[3], "The compact add action belongs in the rate row"
+check_rate_row("1 AED = ")
 capture(out / "calculator-161.png")
 
-tap("Добавить карту или наличные")
+start("main", "--ez", "nocards", "true")
+tap(empty_hint)
 find("Новая карта")
 card = find("Карта")
 cash = find("Наличные")
@@ -137,7 +188,7 @@ no_text("Снятие в банкомате")
 capture(out / "cash-atm-161.png")
 print("Both new-carrier titles, fixed preview geometry and the ATM form verified.", flush=True)
 
-start("editor", "--es", "card", "demo-cny", seed=False)
+start("editor", "--es", "card", "demo-cny")
 find("Карта")
 find("UnionPay из РФ")
 find("КУРС КАРТЫ", scroll=True)
@@ -169,5 +220,6 @@ find("Новые наличные")
 print("Rate source order, enabled UnionPay and carrier switching in reduced-motion mode verified.", flush=True)
 
 start("main", "--ez", "nocards", "true")
-assert find("Добавить карту или наличные").get("text"), "An empty wallet needs the full add action"
-print("The empty wallet keeps the onboarding add button.", flush=True)
+tap(empty_hint)
+find("Новая карта")
+print("The empty wallet hint opens the editor.", flush=True)

@@ -636,6 +636,5 @@
     <string name="rate_source_loading">%1$s · обновляем</string>
     <string name="rate_source_refresh">Обновить курсы %1$s</string>
     <string name="rate_source_failed">Не удалось обновить</string>
-    <string name="rate_week_change">%1$s %2$s %% за неделю</string>
     <string name="pay_stale_receipt">Чек устарел · %1$s</string>
 </resources>

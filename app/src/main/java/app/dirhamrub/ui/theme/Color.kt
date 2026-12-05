@@ -83,6 +83,14 @@ val BlackColors = DarkColors.copy(
     goodSoft = Color(0xFF0F2A1E),
 )
 
+/** Курс валюты трат вырос — покупка дороже в итоговой валюте. */
+internal fun AppColors.rateChangeColor(rising: Boolean): Color = when {
+    rising && isDark -> Color(0xFFFF7B72)
+    rising -> Color(0xFFD94E4E)
+    isDark -> Color(0xFF4ADE80)
+    else -> Color(0xFF2E9E5B)
+}
+
 val LocalAppColors = staticCompositionLocalOf { LightColors }
 
 /** Оформление «банковской» карты: градиент, водяной знак, чип. Одинаково в обеих темах. */

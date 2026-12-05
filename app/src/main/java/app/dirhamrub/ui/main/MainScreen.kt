@@ -38,6 +38,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.ui.zIndex
 import app.dirhamrub.ui.theme.payRowSurface
+import app.dirhamrub.ui.theme.rateChangeColor
 import app.dirhamrub.ui.theme.PayRowShadow
 import app.dirhamrub.ui.theme.paymentRowShadow
 import androidx.compose.animation.core.Animatable
@@ -70,7 +71,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -200,7 +200,6 @@ fun MainScreen(
     val colors = AppTheme.colors
     val wallet = state.wallet
     val quote = state.quote
-    val compactAdd = wallet.cards.size >= 2
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -217,7 +216,7 @@ fun MainScreen(
                 countryOffer != null -> CountryBanner(countryOffer, onCountry)
                 tileOffer -> TileBanner(onTileOffer)
             }
-            Hero(state, short, compactWindow, compactAdd, animateChanges, onSelectLine)
+            Hero(state, short, compactWindow, wallet.cards.size >= 2, animateChanges, onSelectLine)
             PriceField(state, animateChanges)
             val hint = when (state.inputLimit) {
                 InputLimit.WHOLE -> stringResource(R.string.key_limit_whole)
@@ -242,6 +241,7 @@ fun MainScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .fadingScroll(paymentsScroll),
+            verticalArrangement = Arrangement.Bottom,
         ) {
           if (tight) priceBlock()
           Column(Modifier.padding(horizontal = 16.dp)) {
@@ -256,54 +256,42 @@ fun MainScreen(
             }
             Spacer(Modifier.height(16.dp))
             if (cards.isEmpty()) {
-                Text(
-                    stringResource(R.string.nocards_text),
-                    style = AppTheme.type.caption.copy(fontSize = 13.sp),
-                    color = colors.muted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                )
+                Box(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .tripMainEnter(TripEnter.ADD)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.money_add_short),
+                            onClick = onAddCard,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.nocards_text),
+                        style = AppTheme.type.caption.copy(fontSize = 13.sp),
+                        color = colors.muted,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             } else {
                 PayList(state, cards, paymentsScroll, animateChanges, onSelectCard, onEditCard, onReorderPayments)
             }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val fetchedAt = if (quote.viaUnionPay) state.unionPayFetchedAt else state.officialFetchedAt
-                val dailyTrend = remember(state.official, state.unionPay, state.previousUnionPay, wallet.spend, wallet.home) {
-                    state.official?.dailyTrend(wallet.spend, wallet.home, state.unionPay, state.previousUnionPay)
-                }
-                val weeklyTrend = remember(state.reference, state.officialWeekAgo, state.unionPay,
-                    state.unionPayWeekAgo, wallet.spend, wallet.home, quote.viaUnionPay) { weeklyChange(state) }
-                CbrLine(
-                    quote.official, dailyTrend,
-                    weeklyTrend,
-                    wallet.spend, wallet.home, quote.viaUnionPay,
-                    if (quote.viaUnionPay) state.unionPayLoading else state.ratesLoading,
-                    if (quote.viaUnionPay) state.unionPayFailed else state.ratesFailed,
-                    fetchedAt, LocalDate.now().toEpochDay(), ZoneId.systemDefault().id,
-                    Modifier.weight(1f).padding(end = if (compactAdd) 12.dp else 0.dp), onRefreshRates,
-                )
-                if (compactAdd) {
-                    RoundAction(
-                        R.drawable.ic_plus, stringResource(R.string.money_add_short), 28.dp, 16.dp, onAddCard,
-                        modifier = Modifier.tripMainEnter(TripEnter.ADD)
-                            .width(28.dp)
-                            .wrapContentSize(Alignment.Center, unbounded = true),
-                        background = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        tint = MaterialTheme.colorScheme.primary,
-                        borderColor = if (colors.isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.30f) else null,
-                    )
-                }
+            val fetchedAt = if (quote.viaUnionPay) state.unionPayFetchedAt else state.officialFetchedAt
+            val dailyTrend = remember(state.official, state.unionPay, state.previousUnionPay, wallet.spend, wallet.home) {
+                state.official?.dailyTrend(wallet.spend, wallet.home, state.unionPay, state.previousUnionPay)
             }
-            if (!compactAdd) Box(Modifier.tripMainEnter(TripEnter.ADD)) { AddButton(onAddCard) }
-            Spacer(Modifier.height(4.dp))
+            CbrLine(
+                quote.official, dailyTrend, wallet.spend, wallet.home, quote.viaUnionPay,
+                if (quote.viaUnionPay) state.unionPayLoading else state.ratesLoading,
+                if (quote.viaUnionPay) state.unionPayFailed else state.ratesFailed,
+                fetchedAt, LocalDate.now().toEpochDay(), zone = ZoneId.systemDefault().id,
+                onRefresh = onRefreshRates,
+            )
           }
         }
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Spacer(Modifier.height(6.dp))
             Keypad(
                 onKey = onKey, onCamera = onOpenCamera, onCameraPlaced = onCameraPlaced,
                 showTripleZero = state.inputCurrency.magnitude >= 4 || state.inputCurrency.digits == 0,
@@ -972,36 +960,19 @@ private fun PayIcon(card: BankCard, shared: Boolean) {
     }
 }
 
-private fun weeklyChange(state: MainUiState): BigDecimal? {
-    val earlier = state.officialWeekAgo ?: return null
-    val now = state.reference ?: return null
-    val spend = state.wallet.spend
-    val home = state.wallet.home
-    if (!state.quote.viaUnionPay) return now.trendPercent(earlier, spend, home)
-    val previousPay = state.unionPayWeekAgo ?: return null
-    val currentPay = state.unionPay ?: return null
-    if (previousPay.date !in currentPay.date.minusDays(10)..currentPay.date.minusDays(7)) return null
-    val previous = earlier.withUnionPay(previousPay)
-    if (!previous.viaUnionPay(spend, home)) return null
-    return now.copy(date = currentPay.date).trendPercent(previous.copy(date = previousPay.date), spend, home)
-}
-
 @Composable
-private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, weeklyTrend: BigDecimal?,
+private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?,
     spend: Currency, home: Currency, viaUnionPay: Boolean,
     loading: Boolean, failed: Boolean, fetchedAtMillis: Long, todayEpochDay: Long, zone: String,
-    modifier: Modifier, onRefresh: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     RecompositionProbe("CbrLine")
     val colors = AppTheme.colors
-    val source = stringResource(if (viaUnionPay) R.string.currency_unionpay else R.string.cbr_label)
+    val source = stringResource(if (viaUnionPay) R.string.currency_unionpay else R.string.settings_cbr)
     val plainText = when {
         loading -> stringResource(R.string.rate_source_loading, source)
         rate == null -> stringResource(R.string.cbr_none)
-        else -> stringResource(R.string.cbr_line, source, rateLabel(rate, spend, home, approximate = false))
-    }
-    val weekly = weeklyTrend?.takeIf { it.abs() >= BigDecimal("0.05") }?.let {
-        stringResource(R.string.rate_week_change, if (it.signum() > 0) "↑" else "↓", Numbers.percent(it.abs()))
+        else -> rateLabel(rate, spend, home, approximate = false)
     }
     val updateFailed = if (failed && !loading) stringResource(R.string.rate_source_failed) else null
     val text = buildAnnotatedString {
@@ -1009,15 +980,9 @@ private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, weeklyTrend: Big
         if (rate != null && !loading) {
             dailyTrend?.takeIf { it.abs() >= BigDecimal("0.05") }?.let { trend ->
                 val up = trend.signum() > 0
-                val color = when {
-                    up && colors.isDark -> Color(0xFF4ADE80)
-                    up -> Color(0xFF2E9E5B)
-                    colors.isDark -> Color(0xFFF87171)
-                    else -> Color(0xFFD94E4E)
-                }
                 val percent = trend.abs().setScale(1, RoundingMode.HALF_UP).toPlainString().replace('.', ',')
                 append(" · ")
-                withStyle(SpanStyle(color = color, fontWeight = FontWeight.Medium)) {
+                withStyle(SpanStyle(color = colors.rateChangeColor(up), fontWeight = FontWeight.Medium)) {
                     append(if (up) "↑ " else "↓ ")
                     append(percent)
                     append("%")
@@ -1033,17 +998,18 @@ private fun CbrLine(rate: BigDecimal?, dailyTrend: BigDecimal?, weeklyTrend: Big
     val refresh = stringResource(R.string.rate_source_refresh, source)
     val style = AppTheme.type.caption.copy(fontSize = 12.5.sp)
     val trip = LocalTripSharedTransition.current?.primaryCardId != null
-    Column(
-        modifier.fillMaxWidth().heightIn(min = 32.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp).heightIn(min = 32.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClickLabel = refresh, onClick = onRefresh)
-            .padding(vertical = 8.dp),
+            .padding(start = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = style, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = if (trip) Modifier.tripSharedBounds(TRIP_RATE) else Modifier.tripMainEnter())
-        if (!loading && weekly != null) {
-            Text(weekly, color = colors.muted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(
+            text, style = style, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+                .then(if (trip) Modifier.tripSharedBounds(TRIP_RATE) else Modifier.tripMainEnter()),
+        )
     }
 }
 
@@ -1054,25 +1020,6 @@ private fun fetchedAt(at: Long, todayEpochDay: Long, zone: String): String? {
     val time = "%02d:%02d".format(t.hour, t.minute)
     val today = LocalDate.ofEpochDay(todayEpochDay)
     return if (t.toLocalDate() == today) time else RuDates.short(t.toLocalDate())
-}
-
-/** Призрачная кнопка «＋ Добавить карту или наличные» — без рамки и подложки. */
-@Composable
-private fun AddButton(onAdd: () -> Unit) {
-    val colors = AppTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(role = Role.Button, onClick = onAdd),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(painterResource(R.drawable.ic_plus), contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(stringResource(R.string.money_add_short), style = AppTheme.type.bodyStrong.copy(fontWeight = FontWeight.Medium), color = colors.accent)
-    }
 }
 
 /** Насколько приподнимается выбранная строка способа оплаты. */

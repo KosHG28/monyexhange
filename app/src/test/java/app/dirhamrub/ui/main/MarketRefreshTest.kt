@@ -210,7 +210,7 @@ class MarketRefreshTest {
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 
-    @Test fun `automatic launch and card changes skip archive requests`() = runTest {
+    @Test fun `automatic launch without purchase receipts skips archive requests`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val store = ViewModelStore()
@@ -227,6 +227,52 @@ class MarketRefreshTest {
             runCurrent()
             assertEquals(1, source.calls)
             assertTrue(source.archiveRequests.isEmpty())
+        } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
+    }
+
+    @Test fun `launch with a current table loads the latest purchases before the grouped warning`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        try {
+            val last = day.minusDays(2)
+            val previous = day.minusDays(4)
+            val purchases = listOf(
+                PurchaseReceipt(Currency.EUR, BigDecimal("87"), BigDecimal.ONE, previous),
+                PurchaseReceipt(Currency.EUR, BigDecimal("87"), BigDecimal.ONE, last),
+            )
+            val walletWithReceipts = wallet.copy(cards = listOf(card.copy(purchases = purchases)))
+            val settings = preferences().also { it.updateData { p ->
+                p.toMutablePreferences().apply {
+                    this[stringPreferencesKey("wallet")] = WalletCodec.encode(walletWithReceipts)
+                    this[stringPreferencesKey("settings_rates_update")] = RatesUpdate.EVERY_6H.name
+                }
+            } }
+            val market = MemoryPreferences(preferencesOf(
+                stringPreferencesKey("official_rates") to WalletCodec.encodeRates(oldRates),
+                longPreferencesKey("official_fetched_at") to System.currentTimeMillis(),
+            ))
+            val fetch = CompletableDeferred<Unit>()
+            val source = Sources().apply {
+                archive = mapOf(last to OfficialRates(last, mapOf(Currency.EUR to BigDecimal("87"))))
+                waitForArchive = { fetch.await() }
+            }
+            val vm = MainViewModel(WalletRepository(settings, MemoryPreferences(), market, dispatcher),
+                guideDispatcher = dispatcher, calculationDispatcher = dispatcher, sources = source)
+            store.put("vm", vm)
+            runCurrent()
+            assertEquals(0, source.calls)
+            assertEquals(listOf(last), source.archiveRequests)
+            assertFalse(vm.navigation.value.purchaseAlertCheckComplete)
+            fetch.complete(Unit)
+            runCurrent()
+            val ready = vm.navigation.value
+            assertTrue(ready.purchaseAlertCheckComplete)
+            assertEquals(last, ReceiptAge.purchaseAlerts(ready.wallet, ready.official, ready.ratesHistory).single().purchase.date)
+            assertEquals(0, ready.homePerUnit?.compareTo(BigDecimal("87")))
+            vm.onResume()
+            runCurrent()
+            assertEquals(listOf(last), source.archiveRequests)
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 

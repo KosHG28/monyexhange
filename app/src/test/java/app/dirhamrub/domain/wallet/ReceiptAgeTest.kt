@@ -3,6 +3,7 @@ package app.dirhamrub.domain.wallet
 import app.dirhamrub.domain.Numbers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -21,21 +22,31 @@ class ReceiptAgeTest {
     )
 
     @Test
-    fun `старый чек покупки и сдвиг ЦБ больше 2 процентов`() {
-        val stale = ReceiptAge.check(yuan(old), Currency.AED, Currency.RUB, today, now, mapOf(old to then))!!
-        assertEquals(old, stale.date)
-        // AED в юанях: (21,97/11,42) / (21,30/11,40) − 1 = +2,96 %
-        assertEquals("3", Numbers.percent(stale.cbrChange))
+    fun `покупки проверяются сразу и группируются по последнему чеку каждой карты`() {
+        val recent = today.minusDays(1)
+        val first = yuan(old)
+        val second = yuan(recent).copy(id = "another")
+        val third = yuan(today).copy(id = "fresh", purchases = first.purchases + yuan(today).purchases)
+        val wallet = Wallet(spend = Currency.AED, cards = listOf(first, second, third))
+        val alerts = ReceiptAge.purchaseAlerts(wallet, now, mapOf(old to then, recent to then.copy(date = recent)))
+        assertEquals(listOf(first.id, second.id), alerts.map { it.card.id })
+        assertEquals(listOf(old, recent), alerts.map { it.purchase.date })
+        assertEquals(listOf("3", "3"), alerts.map { Numbers.percent(it.change) })
+        assertEquals(listOf(old, recent), ReceiptAge.purchaseDates(wallet, now))
     }
 
     @Test
-    fun `свежий чек, малый сдвиг или нет курса на дату — не устарел`() {
-        val recent = today.minusDays(10)
-        assertNull(ReceiptAge.check(yuan(recent), Currency.AED, Currency.RUB, today, now, mapOf(recent to then)))
-        val calm = OfficialRates(old, mapOf(Currency.AED to bd("21.80"), Currency.CNY to bd("11.40")))
-        assertNull(ReceiptAge.check(yuan(old), Currency.AED, Currency.RUB, today, now, mapOf(old to calm)))
-        assertNull(ReceiptAge.check(yuan(old), Currency.AED, Currency.RUB, today, now, emptyMap()))
-        assertNull(ReceiptAge.check(yuan(old), Currency.AED, Currency.RUB, today, null, mapOf(old to then)))
+    fun `только изменение строго больше 2 процентов в обе стороны`() {
+        val rubCard = yuan(old).copy(currency = Currency.RUB)
+        val wallet = Wallet(spend = Currency.AED, cards = listOf(rubCard))
+        val history = mapOf(old to OfficialRates(old, mapOf(Currency.AED to bd("100"))))
+        fun alerts(value: String) = ReceiptAge.purchaseAlerts(wallet, OfficialRates(today, mapOf(Currency.AED to bd(value))), history)
+        assertTrue(alerts("102").isEmpty())
+        assertTrue(alerts("98").isEmpty())
+        assertEquals(1, alerts("102.01").single().change.signum())
+        assertEquals(-1, alerts("97.99").single().change.signum())
+        assertTrue(ReceiptAge.purchaseAlerts(wallet, now, emptyMap()).isEmpty())
+        assertTrue(ReceiptAge.purchaseAlerts(wallet, null, history).isEmpty())
     }
 
     @Test
@@ -43,16 +54,17 @@ class ReceiptAgeTest {
         // Пополнение юанями за рубли месяц назад, юань с тех пор подорожал на 3 %.
         val cnyThen = OfficialRates(old, mapOf(Currency.AED to bd("21.97"), Currency.CNY to bd("11.08")))
         val card = yuan(purchaseDate = today, transferDate = old)
-        val stale = ReceiptAge.check(card, Currency.AED, Currency.RUB, today, now, mapOf(old to cnyThen))!!
-        assertEquals("3,1", Numbers.percent(stale.cbrChange))
+        assertEquals(old, ReceiptAge.staleFundingDate(card, Currency.AED, Currency.RUB, today, now, mapOf(old to cnyThen)))
+        assertEquals(old, ReceiptAge.fundingDate(card, Currency.AED, Currency.RUB, today))
+        assertNull(ReceiptAge.fundingDate(card, Currency.AED, Currency.RUB, old.plusDays(13)))
     }
 
     @Test
-    fun `какие даты нужны для проверки`() {
-        assertEquals(setOf(old), ReceiptAge.datesToCheck(yuan(old), Currency.AED, Currency.RUB, today))
-        assertEquals(emptySet<LocalDate>(), ReceiptAge.datesToCheck(yuan(today.minusDays(3)), Currency.AED, Currency.RUB, today))
-        // Ручной курс — чеки не используются.
+    fun `пропускает карты с ручным курсом, совпадающей валютой и без чека по стране`() {
         val manual = yuan(old).copy(manual = listOf(ManualRate(Currency.AED, Currency.RUB, bd("22"), old)))
-        assertEquals(emptySet<LocalDate>(), ReceiptAge.datesToCheck(manual, Currency.AED, Currency.RUB, today))
+        val cards = listOf(manual, yuan(old).copy(currency = Currency.AED), yuan(old).copy(purchases = emptyList()))
+        val wallet = Wallet(spend = Currency.AED, cards = cards)
+        assertTrue(ReceiptAge.purchaseDates(wallet, now).isEmpty())
+        assertTrue(ReceiptAge.purchaseAlerts(wallet, now, mapOf(old to then)).isEmpty())
     }
 }

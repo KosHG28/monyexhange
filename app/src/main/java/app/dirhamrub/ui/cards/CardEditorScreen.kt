@@ -171,7 +171,7 @@ fun CardEditorScreen(
     ratesHistory: Map<LocalDate, OfficialRates> = emptyMap(),
     /** Все карты кошелька: наличные из банкомата снимают с одной из них. */
     cards: List<BankCard> = emptyList(),
-    /** Добавить пустой чек покупки в этой валюте (если его ещё нет). */
+    /** Сразу открыть новый черновик чека покупки в этой валюте. */
     addPurchaseFor: Currency? = null,
     /** Сумма с главного экрана в валюте трат — для карточки-предпросмотра (нет суммы — за 100 единиц). */
     amount: BigDecimal = BigDecimal.ZERO,
@@ -250,7 +250,7 @@ fun CardEditorScreen(
         mutableStateListOf<PurchaseDraft>().apply {
             card.purchases.forEachIndexed { i, p -> add(PurchaseDraft(i, p.spend, field(p.paid), field(p.price), p.date)) }
             // Открыли по подсказке «добавить чек»: сразу пустая строка покупки в валюте трат.
-            if (addPurchaseFor != null && card.purchases.none { it.spend == addPurchaseFor }) {
+            if (addPurchaseFor != null && !cash) {
                 add(PurchaseDraft(card.purchases.size, addPurchaseFor, "", "", LocalDate.now()))
             }
         }
@@ -495,7 +495,12 @@ fun CardEditorScreen(
           }
       }
       Column(Modifier.fillMaxSize()) {
-        val editorScroll = rememberLazyListState()
+        val editorScroll = rememberLazyListState(
+            initialFirstVisibleItemIndex = if (addPurchaseFor != null && !cash && !manualOn) {
+                // После общего блока, пополнения и заголовка идут чеки, новый черновик — последний.
+                3 + card.purchases.size
+            } else 0,
+        )
         val invalidPurchase = purchases.indexOfFirst { pairInvalid(it.paid, it.price) }
         val showReceipts = !manualOn || showErrors && (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal))
         fun revealInvalidReceipt() {

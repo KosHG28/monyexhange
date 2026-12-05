@@ -637,4 +637,16 @@
     <string name="rate_source_refresh">Обновить курсы %1$s</string>
     <string name="rate_source_failed">Не удалось обновить</string>
     <string name="pay_stale_receipt">Чек устарел · %1$s</string>
+    <plurals name="purchase_alert_title">
+        <item quantity="one">Курс изменился для %1$d карты</item>
+        <item quantity="few">Курс изменился для %1$d карт</item>
+        <item quantity="many">Курс изменился для %1$d карт</item>
+        <item quantity="other">Курс изменился для %1$d карт</item>
+    </plurals>
+    <string name="purchase_alert_banner_hint">С даты последнего чека по каждой карте</string>
+    <string name="purchase_alert_sheet_hint">Изменение курса ЦБ с даты каждого чека. Выберите карту, чтобы добавить свежий чек.</string>
+    <string name="purchase_alert_details">%1$s → %2$s · чек от %3$s</string>
+    <string name="purchase_alert_change">%1$s %2$s%%</string>
+    <string name="purchase_alert_over_threshold">&gt; 2</string>
+    <string name="purchase_alert_later">Позже</string>
 </resources>

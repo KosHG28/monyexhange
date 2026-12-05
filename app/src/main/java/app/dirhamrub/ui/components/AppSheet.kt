@@ -18,13 +18,14 @@ import app.dirhamrub.ui.theme.AppTheme
 fun AppSheet(
     onDismissRequest: () -> Unit,
     sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    containerColor: Color = AppTheme.colors.bg,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = AppTheme.colors
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = colors.bg,
+        containerColor = containerColor,
         scrimColor = Color.Black.copy(alpha = if (colors.isDark) 0.38f else 0.32f),
         content = content,
     )

@@ -4,53 +4,55 @@ import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
-/** Чек от [date] устарел: курс ЦБ той же пары с тех пор изменился на [cbrChange] процентов. */
-data class StaleReceipt(val date: LocalDate, val cbrChange: BigDecimal)
+/** Изменение курса ЦБ для валюты покупки и валюты карты с даты чека. */
+data class PurchaseRateAlert(val card: BankCard, val purchase: PurchaseReceipt, val change: BigDecimal)
 
-/**
- * Устаревший чек: курс карты считается по последнему чеку, но если чеку больше [MIN_DAYS] дней,
- * а курс ЦБ той же пары валют с тех пор сдвинулся на [MIN_CHANGE] % и больше, посчитанный курс
- * уже неточен — стоит добавить свежий чек.
- */
 object ReceiptAge {
-    const val MIN_DAYS = 14L
-    val MIN_CHANGE = BigDecimal(2)
+    private const val FUNDING_MIN_DAYS = 14L
+    private val CHANGE_THRESHOLD = BigDecimal(2)
 
-    /** Чек и пара валют, курс ЦБ которой он фактически зафиксировал. */
-    private class Use(val date: LocalDate, val from: Currency, val to: Currency)
-
-    private fun uses(card: BankCard, spend: Currency, home: Currency): List<Use> {
-        if (card.manualFor(spend, home) != null) return emptyList()
-        return listOfNotNull(
-            card.purchaseFor(spend)?.takeIf { card.currency != spend }?.let { Use(it.date, spend, card.currency) },
-            card.effectiveTransfer?.takeIf { it.isValid && card.currency != home }?.let { Use(it.date, card.currency, it.sentCurrency) },
-        )
+    private fun usedPurchase(card: BankCard, spend: Currency, home: Currency): PurchaseReceipt? {
+        if (card.kind != CardKind.CARD || card.currency == spend || card.manualFor(spend, home) != null) return null
+        return card.purchaseFor(spend)
     }
 
-    /** Даты чеков старше [MIN_DAYS], для которых нужны курсы ЦБ (их качают заранее). */
-    fun datesToCheck(card: BankCard, spend: Currency, home: Currency, today: LocalDate): Set<LocalDate> =
-        uses(card, spend, home).map { it.date }.filter { ChronoUnit.DAYS.between(it, today) >= MIN_DAYS }.toSet()
+    fun purchaseDates(wallet: Wallet, now: OfficialRates): List<LocalDate> =
+        wallet.cards.mapNotNull { card ->
+            usedPurchase(card, wallet.spend, wallet.home)?.date?.takeIf {
+                it < now.date && now.cross(wallet.spend, card.currency) != null
+            }
+        }.distinct()
 
-    /**
-     * Самый устаревший по курсу чек карты для пары [spend] → [home] или null.
-     * [history] — курсы ЦБ на даты чеков; без них проверить нельзя.
-     */
-    fun check(
+    fun purchaseAlerts(wallet: Wallet, now: OfficialRates?, history: Map<LocalDate, OfficialRates>): List<PurchaseRateAlert> {
+        now ?: return emptyList()
+        return wallet.cards.mapNotNull { card ->
+            val purchase = usedPurchase(card, wallet.spend, wallet.home)
+                ?.takeIf { it.date < now.date } ?: return@mapNotNull null
+            val earlier = history[purchase.date] ?: return@mapNotNull null
+            val change = now.trendPercent(earlier, purchase.spend, card.currency) ?: return@mapNotNull null
+            if (change.abs() > CHANGE_THRESHOLD) PurchaseRateAlert(card, purchase, change) else null
+        }
+    }
+
+    private fun oldFunding(card: BankCard, spend: Currency, home: Currency, today: LocalDate): TransferReceipt? {
+        if (card.currency == home || card.manualFor(spend, home) != null) return null
+        return card.effectiveTransfer?.takeIf { it.isValid && ChronoUnit.DAYS.between(it.date, today) >= FUNDING_MIN_DAYS }
+    }
+
+    fun fundingDate(card: BankCard, spend: Currency, home: Currency, today: LocalDate): LocalDate? =
+        oldFunding(card, spend, home, today)?.date
+
+    /** Сохраняет прежнюю проверку для пополнений, обменов и снятий. */
+    fun staleFundingDate(
         card: BankCard,
         spend: Currency,
         home: Currency,
         today: LocalDate,
         now: OfficialRates?,
         history: Map<LocalDate, OfficialRates>,
-    ): StaleReceipt? {
-        now ?: return null
-        return uses(card, spend, home)
-            .filter { ChronoUnit.DAYS.between(it.date, today) >= MIN_DAYS }
-            .mapNotNull { u ->
-                val then = history[u.date] ?: return@mapNotNull null
-                val change = now.trendPercent(then, u.from, u.to) ?: return@mapNotNull null
-                if (change.abs() >= MIN_CHANGE) StaleReceipt(u.date, change) else null
-            }
-            .maxByOrNull { it.cbrChange.abs() }
+    ): LocalDate? {
+        val funding = oldFunding(card, spend, home, today) ?: return null
+        val change = now?.trendPercent(history[funding.date], card.currency, funding.sentCurrency) ?: return null
+        return funding.date.takeIf { change.abs() >= CHANGE_THRESHOLD }
     }
 }

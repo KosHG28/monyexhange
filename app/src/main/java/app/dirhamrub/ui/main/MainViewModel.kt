@@ -98,6 +98,7 @@ data class MainUiState(
     val ratesLoading: Boolean = false,
     val archiveLoading: Boolean = false,
     val ratesFailed: Boolean = false,
+    val purchaseAlertCheckComplete: Boolean = false,
     val active: Line = Line.SPEND,
     val expression: Expression = Expression(),
     val inputLimit: InputLimit? = null,
@@ -202,6 +203,7 @@ class MainViewModel(
     private var localGuideJob: Job? = null
     private val historyLoading = HashSet<LocalDate>()
     private val historyWrites = Mutex()
+    private var purchaseAlertCheck: Job? = null
 
     init {
         viewModelScope.launch {
@@ -455,7 +457,10 @@ class MainViewModel(
     private fun refresh(trigger: Trigger) {
         val s = _state.value
         // «Только по Wi-Fi»: по мобильной сети сами не ходим, кнопкой — всегда.
-        if (!RatesPolicy.network(trigger, s.settings.wifiOnly, unmetered())) return
+        if (!RatesPolicy.network(trigger, s.settings.wifiOnly, unmetered())) {
+            _state.update { it.copy(purchaseAlertCheckComplete = true) }
+            return
+        }
         val manual = trigger == Trigger.BUTTON
         if (manual && s.ratesRefreshing) return
         val now = System.currentTimeMillis()
@@ -464,7 +469,10 @@ class MainViewModel(
         val unionPayJob = if (RatesPolicy.due(update, trigger, upAt, now)) refreshUnionPay() else null
         if (s.ratesLoading) return
         val cbrAt = if (s.official == null) 0L else s.officialFetchedAt
-        if (!RatesPolicy.due(update, trigger, cbrAt, now)) return
+        if (!RatesPolicy.due(update, trigger, cbrAt, now)) {
+            checkPurchaseAlerts()
+            return
+        }
         _state.update { it.copy(ratesLoading = true, ratesFailed = false) }
         refreshGuide()
         viewModelScope.launch {
@@ -500,8 +508,10 @@ class MainViewModel(
                         },
                     ).joinAll()
                 } finally {
-                    _state.update { it.copy(archiveLoading = false) }
+                    _state.update { it.copy(archiveLoading = false, purchaseAlertCheckComplete = true) }
                 }
+            } else {
+                checkPurchaseAlerts()
             }
         }
     }
@@ -630,11 +640,22 @@ class MainViewModel(
         viewModelScope.launch { sessionWrites.withLock { writeSession(_state.value) } }
     }
 
+    private fun checkPurchaseAlerts() {
+        if (purchaseAlertCheck?.isActive == true) return
+        purchaseAlertCheck = viewModelScope.launch {
+            val settings = _state.value.settings
+            if (RatesPolicy.auto(settings.ratesUpdate) && RatesPolicy.network(Trigger.RESUME, settings.wifiOnly, unmetered())) {
+                refreshReceiptRates(purchasesOnly = true)?.join()
+            }
+            _state.update { it.copy(purchaseAlertCheckComplete = true) }
+        }
+    }
+
     /** Load the exchange tables required by the current receipts. */
-    private fun refreshReceiptRates(): Job? {
+    private fun refreshReceiptRates(purchasesOnly: Boolean = false): Job? {
         val s = _state.value
         if (s.official == null) return null
-        val relevant = receiptDates(s)
+        val relevant = if (purchasesOnly) purchaseAlertDates(s) else receiptDates(s)
         val missing = relevant.filter { it !in s.ratesHistory && it !in historyLoading }
         if (missing.isEmpty()) return null
         historyLoading += missing
@@ -678,13 +699,16 @@ class MainViewModel(
     private fun receiptDates(state: MainUiState): List<LocalDate> {
         val wallet = state.wallet
         val today = LocalDate.now()
-        val stale = wallet.cards.flatMap {
-            ReceiptAge.datesToCheck(it, wallet.spend, wallet.home, today)
+        val stale = wallet.cards.mapNotNull {
+            ReceiptAge.fundingDate(it, wallet.spend, wallet.home, today)
         }.distinct().sortedDescending()
         val purchases = wallet.cards.flatMap { card -> card.purchases.filter { it.isValid }.map { it.date } }
             .filter { it <= today }.distinct().sortedDescending()
-        return (stale + purchases).distinct().take(HISTORY_MAX)
+        return (purchaseAlertDates(state) + stale + purchases).distinct().take(HISTORY_MAX)
     }
+
+    private fun purchaseAlertDates(state: MainUiState): List<LocalDate> =
+        state.official?.let { ReceiptAge.purchaseDates(state.wallet, it).take(HISTORY_MAX) }.orEmpty()
 
     private var unionPayWeekLoading = false
 

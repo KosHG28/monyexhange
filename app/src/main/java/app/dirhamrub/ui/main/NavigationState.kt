@@ -4,7 +4,8 @@ package app.dirhamrub.ui.main
 internal fun sameNavigationState(a: MainUiState, b: MainUiState): Boolean =
     a.loaded == b.loaded && a.wallet === b.wallet && a.official === b.official &&
     a.officialWeekAgo === b.officialWeekAgo && a.ratesLoading == b.ratesLoading &&
-    a.archiveLoading == b.archiveLoading && a.ratesFailed == b.ratesFailed && a.unionPayLoading == b.unionPayLoading &&
+    a.archiveLoading == b.archiveLoading && a.ratesFailed == b.ratesFailed &&
+    a.purchaseAlertCheckComplete == b.purchaseAlertCheckComplete && a.unionPayLoading == b.unionPayLoading &&
     a.unionPayFailed == b.unionPayFailed && a.countryHandled == b.countryHandled &&
     a.onboardingDone == b.onboardingDone && a.cameraEmbedded == b.cameraEmbedded &&
     a.ratesHistory === b.ratesHistory && a.cameraUsed == b.cameraUsed &&

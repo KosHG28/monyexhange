@@ -61,6 +61,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -82,6 +83,7 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -96,6 +98,7 @@ import app.dirhamrub.R
 import app.dirhamrub.domain.wallet.Countries
 import app.dirhamrub.domain.wallet.BankCard
 import app.dirhamrub.domain.wallet.Currency
+import app.dirhamrub.domain.wallet.ReceiptAge
 import app.dirhamrub.ui.camera.CameraScreen
 import app.dirhamrub.ui.cards.CardEditorScreen
 import app.dirhamrub.ui.currency.CountryScreen
@@ -103,6 +106,7 @@ import app.dirhamrub.ui.guide.CountryGuideScreen
 import app.dirhamrub.ui.main.CountryOffer
 import app.dirhamrub.ui.main.MainScreen
 import app.dirhamrub.ui.main.MainViewModel
+import app.dirhamrub.ui.main.PurchaseAlertsSheet
 import app.dirhamrub.ui.main.placeOf
 import app.dirhamrub.ui.money.MoneyActions
 import app.dirhamrub.ui.money.MoneyScreen
@@ -238,6 +242,14 @@ fun DirhamApp(
         return
     }
 
+    val launchSpend = rememberSaveable { state.wallet.spend.code }
+    var launchPurchaseAlertShown by rememberSaveable { mutableStateOf(false) }
+    var purchaseAlertSheetCurrency by rememberSaveable { mutableStateOf<String?>(null) }
+    var calculatorPlaced by remember { mutableStateOf(false) }
+    val purchaseAlerts = remember(state.wallet.cards, state.wallet.spend, state.wallet.home, state.official, state.ratesHistory) {
+        ReceiptAge.purchaseAlerts(state.wallet, state.official, state.ratesHistory)
+    }
+
     LaunchedEffect(vm, context) {
         @OptIn(FlowPreview::class)
         val updates = vm.widgetUpdates.debounce(250)
@@ -280,6 +292,22 @@ fun DirhamApp(
 
     val showOnboarding = (!state.onboardingDone || onboardingForced) && !cameraOpen
     val navigation = androidx.compose.animation.core.updateTransition(showOnboarding, label = "tripNavigation")
+    val calculatorVisible = !guideOpen && !settingsOpen && !moneyOpen && !proOpen && !cardStyleOpen &&
+        !currenciesOpen && !cameraOpen && !cameraFromTile && editing == null
+    val spendCode = state.wallet.spend.code
+    val canShowPurchaseSheet = calculatorPlaced && calculatorVisible && !showOnboarding &&
+        navigation.currentState == navigation.targetState && !navigation.isRunning && incomingScreen == null &&
+        purchaseAlerts.isNotEmpty()
+    val canShowLaunchAlert = canShowPurchaseSheet && state.purchaseAlertCheckComplete && !state.ratesLoading &&
+        spendCode == launchSpend
+    LaunchedEffect(canShowLaunchAlert) {
+        if (canShowLaunchAlert && !launchPurchaseAlertShown) {
+            // Сначала размещаем калькулятор, затем открываем модальное окно.
+            withFrameNanos { }
+            launchPurchaseAlertShown = true
+            purchaseAlertSheetCurrency = spendCode
+        }
+    }
     navigation.animateFloat(transitionSpec = {
         if (reduceWelcome || !initialState || targetState) snap() else tween(TRIP_DURATION, easing = LinearEasing)
     }, label = "tripOneSecondClock") { if (it) 0f else 1f }
@@ -401,6 +429,11 @@ fun DirhamApp(
             place = place,
             countryOffer = offer,
             tileOffer = tileOffer,
+            purchaseAlertCount = purchaseAlerts.size,
+            onOpenPurchaseAlerts = {
+                launchPurchaseAlertShown = true
+                purchaseAlertSheetCurrency = spendCode
+            },
             onTileOffer = { accept ->
                 if (accept) ProFeatures.requestCameraTile(context) { result ->
                     val message = when (result) {
@@ -426,8 +459,8 @@ fun DirhamApp(
             onRefreshRates = vm::refreshRates,
             onOpenCamera = { cameraOpen = true },
             onCameraPlaced = { cameraOrigin = it },
-            animateChanges = !guideOpen && !settingsOpen && !moneyOpen && !proOpen && !cardStyleOpen &&
-                !currenciesOpen && !cameraShown && !cameraFromTile && editing == null,
+            animateChanges = calculatorVisible && !cameraShown,
+            modifier = Modifier.onGloballyPositioned { calculatorPlaced = true },
         )
     }
     SlidePage(guideOpen) {
@@ -687,6 +720,16 @@ fun DirhamApp(
     } // root Box
     } // SharedTransitionLayout
     } // CardFlight
+    if (canShowPurchaseSheet && purchaseAlertSheetCurrency == spendCode) {
+        PurchaseAlertsSheet(
+            alerts = purchaseAlerts,
+            onDismiss = { purchaseAlertSheetCurrency = null },
+            onAddPurchase = { alert ->
+                purchaseAlertSheetCurrency = null
+                editing = Editing(alert.card, isNew = false, fromMain = true, addPurchase = alert.purchase.spend)
+            },
+        )
+    }
 }
 
 /** Круг с центром [center] и радиусом [radius] — форма раскрытия камеры. */

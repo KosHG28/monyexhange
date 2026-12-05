@@ -174,6 +174,8 @@ fun MainScreen(
     place: Pair<String, String>,
     countryOffer: CountryOffer?,
     tileOffer: Boolean,
+    purchaseAlertCount: Int,
+    onOpenPurchaseAlerts: () -> Unit,
     onTileOffer: (accept: Boolean) -> Unit,
     onKey: (Key) -> Unit,
     /** Касание карточки: выбрать способ (касание лучшей — снова считать по лучшей). */
@@ -195,13 +197,14 @@ fun MainScreen(
     /** Центр клавиши камеры на экране — из неё раскрывается камера. */
     onCameraPlaced: (Offset) -> Unit = {},
     animateChanges: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val state by states.collectAsStateWithLifecycle()
     val colors = AppTheme.colors
     val wallet = state.wallet
     val quote = state.quote
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .background(colors.bg)
             .windowInsetsPadding(WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)),
@@ -254,6 +257,10 @@ fun MainScreen(
                     wallet.usable.sortedBy { quote.of(it.id)?.homePerUnit ?: BigDecimal(Long.MAX_VALUE) }
             }
             Spacer(Modifier.height(16.dp))
+            if (purchaseAlertCount > 0) {
+                PurchaseAlertsBanner(purchaseAlertCount, onOpenPurchaseAlerts)
+                Spacer(Modifier.height(8.dp))
+            }
             if (cards.isEmpty()) {
                 Box(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -738,8 +745,8 @@ private fun PayRow(
     val type = AppTheme.type
     val wallet = state.wallet
     val today = LocalDate.now()
-    val staleReceipt = remember(card, wallet.spend, wallet.home, state.official, state.ratesHistory, today) {
-        app.dirhamrub.domain.wallet.ReceiptAge.check(card, wallet.spend, wallet.home, today, state.official, state.ratesHistory)
+    val staleFunding = remember(card, wallet.spend, wallet.home, state.official, state.ratesHistory, today) {
+        app.dirhamrub.domain.wallet.ReceiptAge.staleFundingDate(card, wallet.spend, wallet.home, today, state.official, state.ratesHistory)
     }
     val isPrimary = card.id == LocalTripSharedTransition.current?.primaryCardId
     val isBest = best != null && best.card.id == card.id
@@ -863,7 +870,7 @@ private fun PayRow(
                 .padding(start = 12.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            PayIcon(card, isPrimary)
+            PayIcon(card, shared = isPrimary, modifier = Modifier.flightOrigin(card.id))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(card.name, style = type.body.copy(fontWeight = FontWeight.Medium), color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -871,9 +878,9 @@ private fun PayRow(
                 if (sub.isNotEmpty()) {
                     Text(sub, style = type.caption, color = if (isBest && amount != null) colors.good else colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (staleReceipt != null) {
+                if (staleFunding != null) {
                     Text(
-                        stringResource(R.string.pay_stale_receipt, RuDates.short(staleReceipt.date)),
+                        stringResource(R.string.pay_stale_receipt, RuDates.short(staleFunding)),
                         style = type.caption, color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -925,11 +932,10 @@ private fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: ()
 
 /** Wallet thumbnails keep the same slot before, during and after the onboarding flight. */
 @Composable
-private fun PayIcon(card: BankCard, shared: Boolean) {
+internal fun PayIcon(card: BankCard, shared: Boolean = false, modifier: Modifier = Modifier) {
     RecompositionProbe("PayIcon")
     val cash = card.kind == CardKind.CASH
-    val slot = Modifier.size(PAYMENT_THUMBNAIL_WIDTH, PAYMENT_THUMBNAIL_HEIGHT)
-        .flightOrigin(card.id)
+    val slot = modifier.size(PAYMENT_THUMBNAIL_WIDTH, PAYMENT_THUMBNAIL_HEIGHT)
     if (cash) {
         val corner = 3.dp
         Box(slot.then(if (shared) Modifier.tripSharedBounds(TRIP_CARD) else Modifier)

@@ -116,8 +116,9 @@ object Demo {
                 },
             ),
         )
-        if (purchaseAlert) {
-            repository.saveRatesHistory(mapOf(day to now.copy(date = day, rubPerUnit = now.rubPerUnit + (Currency.AED to bd("20.95")))))
+        if (!noCards) {
+            val archive = if (purchaseAlert) now.rubPerUnit + (Currency.AED to bd("20.95")) else now.rubPerUnit
+            repository.saveRatesHistory(mapOf(day to now.copy(date = day, rubPerUnit = archive)))
         }
         // Настройки по умолчанию (без быстрых сумм) — как у нового пользователя.
         repository.saveSettings(AppSettings())

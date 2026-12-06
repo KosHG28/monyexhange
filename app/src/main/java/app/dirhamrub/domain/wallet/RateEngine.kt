@@ -187,30 +187,53 @@ object RateEngine {
         cards: List<BankCard> = emptyList(),
     ): Pair<BigDecimal, RateBasis>? {
         if (card.currency == home) return BigDecimal.ONE to RateBasis.RECEIPTS
-        val t = card.effectiveTransfer?.takeIf { it.isValid }
-        if (t != null) {
-            val sentPerCard = t.sent.divide(t.got, MC)
-            // Наличные из банкомата: списали с карты — дальше по курсу этой карты (без цепочек глубже).
-            val source = t.fromCard?.let { id -> cards.firstOrNull { it.id == id && it.kind == CardKind.CARD } }
-            if (source != null && source.currency == t.sentCurrency && t.bought == null) {
-                val (leg, legBasis) = homePerCard(source, home, official) ?: return null
-                return sentPerCard.multiply(leg, MC) to (if (legBasis == RateBasis.RECEIPTS) RateBasis.RECEIPTS else RateBasis.ESTIMATE)
+        val newest = card.latestTransfer
+        if (card.kind == CardKind.CASH && newest?.fromCard != null && card.transferMode == TransferMode.AVERAGE) {
+            val withdrawals = card.transfersMatching(newest)
+            if (withdrawals.size > 1) {
+                var totalCost = BigDecimal.ZERO
+                var received = BigDecimal.ZERO
+                var exact = true
+                for (withdrawal in withdrawals) {
+                    val (unitCost, basis) = transferToHome(withdrawal, home, official, cards) ?: return null
+                    totalCost = totalCost.add(unitCost.multiply(withdrawal.got, MC), MC)
+                    received = received.add(withdrawal.got)
+                    exact = exact && basis == RateBasis.RECEIPTS
+                }
+                return totalCost.divide(received, MC) to if (exact) RateBasis.RECEIPTS else RateBasis.ESTIMATE
             }
-            if (t.sentCurrency == home) return sentPerCard to RateBasis.RECEIPTS
-            // Отдавали не итоговую валюту (100 $ в драмы): почём её купили — тоже по чеку, иначе по ЦБ.
-            val bought = t.bought
-            if (bought != null) {
-                val (rate, inCurrency) = bought
-                if (inCurrency == home) return sentPerCard.multiply(rate, MC) to
-                    (if (t.sourceRateEstimated) RateBasis.ESTIMATE else RateBasis.RECEIPTS)
-                val toHome = official?.cross(inCurrency, home) ?: return null
-                return sentPerCard.multiply(rate, MC).multiply(toHome, MC) to RateBasis.ESTIMATE
-            }
-            val toHome = official?.cross(t.sentCurrency, home) ?: return null
-            return sentPerCard.multiply(toHome, MC) to RateBasis.ESTIMATE
         }
-        val o = official?.cross(card.currency, home) ?: return null
-        return o to RateBasis.OFFICIAL
+        val transfer = card.effectiveTransfer
+        if (transfer != null) return transferToHome(transfer, home, official, cards)
+        val rate = official?.cross(card.currency, home) ?: return null
+        return rate to RateBasis.OFFICIAL
+    }
+
+    private fun transferToHome(
+        t: TransferReceipt,
+        home: Currency,
+        official: OfficialRates?,
+        cards: List<BankCard>,
+    ): Pair<BigDecimal, RateBasis>? {
+        val sentPerCard = t.sent.divide(t.got, MC)
+        // Наличные из банкомата: списали с карты — дальше по курсу этой карты (без цепочек глубже).
+        val source = t.fromCard?.let { id -> cards.firstOrNull { it.id == id && it.kind == CardKind.CARD } }
+        if (source != null && source.currency == t.sentCurrency && t.bought == null) {
+            val (leg, legBasis) = homePerCard(source, home, official) ?: return null
+            return sentPerCard.multiply(leg, MC) to (if (legBasis == RateBasis.RECEIPTS) RateBasis.RECEIPTS else RateBasis.ESTIMATE)
+        }
+        if (t.sentCurrency == home) return sentPerCard to RateBasis.RECEIPTS
+        // Отдавали не итоговую валюту (100 $ в драмы): почём её купили — тоже по чеку, иначе по ЦБ.
+        val bought = t.bought
+        if (bought != null) {
+            val (rate, inCurrency) = bought
+            if (inCurrency == home) return sentPerCard.multiply(rate, MC) to
+                (if (t.sourceRateEstimated) RateBasis.ESTIMATE else RateBasis.RECEIPTS)
+            val toHome = official?.cross(inCurrency, home) ?: return null
+            return sentPerCard.multiply(rate, MC).multiply(toHome, MC) to RateBasis.ESTIMATE
+        }
+        val toHome = official?.cross(t.sentCurrency, home) ?: return null
+        return sentPerCard.multiply(toHome, MC) to RateBasis.ESTIMATE
     }
 
     private fun cardPerSpend(

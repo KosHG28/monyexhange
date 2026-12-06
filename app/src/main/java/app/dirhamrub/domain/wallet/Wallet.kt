@@ -19,6 +19,7 @@ data class TransferReceipt(
     val boughtIn: Currency? = null,
     val fromCard: String? = null,
     val sourceRateEstimated: Boolean = false,
+    val receiptId: String? = null,
 ) {
     /** Почём купили отправленную валюту, если это известно: (курс, в какой валюте). */
     val bought: Pair<BigDecimal, Currency>?
@@ -37,6 +38,7 @@ data class PurchaseReceipt(
     val paid: BigDecimal,
     val price: BigDecimal,
     val date: LocalDate,
+    val receiptId: String? = null,
 ) {
     val isValid: Boolean get() = paid.signum() > 0 && price.signum() > 0
 }
@@ -109,7 +111,11 @@ data class BankCard(
     val material: CardMaterial = CardMaterial.SATIN,
 ) {
     val latestTransfer: TransferReceipt?
-        get() = (listOfNotNull(transfer) + history).filter { it.isValid }.maxByOrNull { it.date }
+        get() {
+            val today = LocalDate.now()
+            return (listOfNotNull(transfer) + history).asSequence()
+                .filter { it.isValid && !it.date.isAfter(today) }.maxByOrNull { it.date }
+        }
 
     /**
      * Пополнение, по которому считается курс: последнее, а в режиме «в среднем» — сводное по всем
@@ -140,9 +146,9 @@ data class BankCard(
     val averageTransferCount: Int
         get() = latestTransfer?.let { transfersMatching(it).size } ?: 0
 
-    private fun transfersMatching(last: TransferReceipt): List<TransferReceipt> =
+    internal fun transfersMatching(last: TransferReceipt): List<TransferReceipt> =
         (listOfNotNull(transfer) + history).filter {
-            it.isValid && it.sentCurrency == last.sentCurrency && it.fromCard == last.fromCard
+            it.isValid && !it.date.isAfter(last.date) && it.sentCurrency == last.sentCurrency && it.fromCard == last.fromCard
         }
 
     /** Записать новое пополнение: прежнее уходит в историю (не больше [HISTORY_MAX]). */
@@ -161,10 +167,11 @@ data class BankCard(
     fun canPay(spend: Currency): Boolean = kind != CardKind.CASH || currency == spend
 
     /** Последний чек покупки в валюте трат [spend]. */
-    fun purchaseFor(spend: Currency): PurchaseReceipt? {
+    fun purchaseFor(spend: Currency, today: LocalDate = LocalDate.now()): PurchaseReceipt? {
         var latest: PurchaseReceipt? = null
         for (purchase in purchases) {
-            if (purchase.spend == spend && purchase.isValid && (latest == null || !purchase.date.isBefore(latest.date))) latest = purchase
+            if (purchase.spend == spend && purchase.isValid && !purchase.date.isAfter(today) &&
+                (latest == null || !purchase.date.isBefore(latest.date))) latest = purchase
         }
         return latest
     }
@@ -226,7 +233,8 @@ data class Wallet(
     fun reorder(ids: List<String>): Wallet {
         val byId = cards.associateBy { it.id }
         val ordered = ids.distinct().mapNotNull { byId[it] }
-        return copy(cards = ordered + cards.filter { it !in ordered })
+        val orderedIds = ordered.mapTo(HashSet()) { it.id }
+        return copy(cards = ordered + cards.filter { it.id !in orderedIds })
     }
 
     /** The calculator supplies the visible cards; the wallet can also move cards from other countries. */

@@ -57,8 +57,9 @@ class PaymentDragTest {
         val scroll = ScrollState(0)
         val edge = mutableFloatStateOf(0f)
         val clock = BroadcastFrameClock()
+        val activity = mutableListOf<Boolean>()
         backgroundScope.launch(StandardTestDispatcher(testScheduler) + clock) {
-            autoScrollDrag(scroll, 420f, { edge.floatValue }) { }
+            autoScrollDrag(scroll, 420f, { edge.floatValue }, onActive = { activity += it }) { }
         }
         runCurrent()
         assertFalse(clock.hasAwaiters)
@@ -70,6 +71,7 @@ class PaymentDragTest {
 
         moveToEdge(-1f)
         assertFalse(clock.hasAwaiters)
+        assertTrue(activity.isEmpty())
 
         moveToEdge(1f)
         assertTrue(clock.hasAwaiters)
@@ -90,5 +92,6 @@ class PaymentDragTest {
         runCurrent()
         assertEquals(0, scroll.value)
         assertFalse(clock.hasAwaiters)
+        assertEquals(listOf(true, false, true, false), activity)
     }
 }

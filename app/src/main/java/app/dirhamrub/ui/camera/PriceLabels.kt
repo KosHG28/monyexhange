@@ -58,6 +58,7 @@ class PriceLabel(
     /** Сумма по курсу ЦБ — для карточки фокуса (null — не показывать). */
     val officialAmount: BigDecimal?,
     val sourceCurrency: Currency? = null,
+    val needsCurrencyChoice: Boolean = false,
 )
 
 internal val EMPTY_RECT = RectF()

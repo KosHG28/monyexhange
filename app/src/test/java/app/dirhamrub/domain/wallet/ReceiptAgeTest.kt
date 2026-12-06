@@ -64,6 +64,18 @@ class ReceiptAgeTest {
     }
 
     @Test
+    fun `неполный архив не перекрывает курс предыдущего дня`() {
+        val yesterday = today.minusDays(1)
+        val previous = mapOf(Currency.JPY to bd("0.50"), Currency.KZT to bd("0.20"))
+        val rates = OfficialRates(today, previous + (Currency.JPY to bd("0.51005")), previousRubPerUnit = previous)
+        val card = yuan(yesterday).copy(currency = Currency.KZT,
+            purchases = listOf(PurchaseReceipt(Currency.JPY, bd("423"), bd("1000"), yesterday)))
+        val partial = OfficialRates(yesterday, mapOf(Currency.JPY to bd("0.50")))
+        val wallet = Wallet(spend = Currency.JPY, cards = listOf(card))
+        assertEquals(0, bd("2.01").compareTo(ReceiptAge.purchaseAlerts(wallet, rates, mapOf(yesterday to partial)).single().change))
+    }
+
+    @Test
     fun `старый чек пополнения`() {
         // Пополнение юанями за рубли месяц назад, юань с тех пор подорожал на 3 %.
         val cnyThen = OfficialRates(old, mapOf(Currency.AED to bd("21.97"), Currency.CNY to bd("11.08")))

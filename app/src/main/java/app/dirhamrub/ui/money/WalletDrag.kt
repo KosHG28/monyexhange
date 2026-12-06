@@ -10,6 +10,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -22,13 +23,28 @@ import app.dirhamrub.ui.main.PAYMENT_DROP_MS
 import app.dirhamrub.ui.main.autoScrollDrag
 import app.dirhamrub.ui.main.moved
 import app.dirhamrub.ui.theme.Haptic
+import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.rememberHaptics
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal class WalletDrag(private val initial: List<String>) {
+internal val WalletCardGap = 10.dp
+
+internal class WalletDrag(initial: List<String>) {
+    private var initial = initial
+
+    fun syncOrder(ids: List<String>) {
+        if (ids == initial) return
+        if (held != null) {
+            if (ids.size == initial.size && ids.toSet() == initial.toSet()) return
+            cancel()
+        }
+        initial = ids
+        order = ids
+    }
+
     var order by mutableStateOf(initial)
         private set
     var held by mutableStateOf<String?>(null)
@@ -37,18 +53,20 @@ internal class WalletDrag(private val initial: List<String>) {
         private set
     private var center by mutableFloatStateOf(0f)
     private var height = 0
+    private var rowGap = 0
     private var pointer by mutableFloatStateOf(0f)
 
     val overlayY: Float get() = center - height / 2f
 
-    fun start(y: Float, scroll: LazyListState): Boolean {
+    fun start(y: Float, scroll: LazyListState, gap: Int): Boolean {
         if (held != null) return false
         val contentY = y + scroll.layoutInfo.viewportStartOffset
         val item = scroll.layoutInfo.visibleItemsInfo.firstOrNull {
-            it.key in order && contentY >= it.offset && contentY < it.offset + it.size
+            it.key in order && contentY >= it.offset && contentY < it.offset + it.size - gap
         } ?: return false
-        height = item.size
-        center = item.offset + item.size / 2f
+        rowGap = gap
+        height = item.size - rowGap
+        center = item.offset + height / 2f
         pointer = contentY
         held = item.key as String
         return true
@@ -66,9 +84,9 @@ internal class WalletDrag(private val initial: List<String>) {
         val from = order.indexOf(id)
         val layout = scroll.layoutInfo
         val target = layout.visibleItemsInfo.filter { it.key != id && it.key in order }
-            .minByOrNull { abs(center - (it.offset + it.size / 2f)) } ?: return
+            .minByOrNull { abs(center - (it.offset + (it.size - rowGap) / 2f)) } ?: return
         val to = order.indexOf(target.key)
-        val targetCenter = target.offset + target.size / 2f
+        val targetCenter = target.offset + (target.size - rowGap) / 2f
         if (to < from && center > targetCenter || to > from && center < targetCenter) return
         val first = scroll.firstVisibleItemIndex
         if (layout.visibleItemsInfo.any { it.index == first && (it.key == id || it.key == target.key) }) {
@@ -93,7 +111,7 @@ internal class WalletDrag(private val initial: List<String>) {
         settling = true
         withFrameNanos { }
         val slot = scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return
-        Animatable(center).animateTo(slot.offset + slot.size / 2f, tween(PAYMENT_DROP_MS, easing = FastOutSlowInEasing)) {
+        Animatable(center).animateTo(slot.offset + height / 2f, tween(PAYMENT_DROP_MS, easing = FastOutSlowInEasing)) {
             center = value
         }
     }
@@ -121,14 +139,17 @@ internal fun Modifier.walletDragGesture(drag: WalletDrag, scroll: LazyListState,
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
+    val gap = with(density) { WalletCardGap.roundToPx() }
+    var autoScrolling by remember(drag, scroll) { mutableStateOf(false) }
+    HighFrameRate(!reduce && autoScrolling)
     LaunchedEffect(drag, scroll, edge, speed) {
         autoScrollDrag(scroll, speed, edgeFraction = {
             if (drag.held == null || drag.settling) 0f else drag.scrollDelta(scroll, edge, 1f)
-        }) { drag.reorder(scroll) }
+        }, onActive = { autoScrolling = it }) { drag.reorder(scroll) }
     }
-    return pointerInput(drag, scroll, haptics) {
+    return pointerInput(drag, scroll, haptics, gap) {
         detectDragGesturesAfterLongPress(
-            onDragStart = { if (drag.start(it.y, scroll)) haptics.play(Haptic.TICK) },
+            onDragStart = { if (drag.start(it.y, scroll, gap)) haptics.play(Haptic.TICK) },
             onDrag = { change, delta ->
                 if (drag.held != null && !drag.settling) {
                     change.consume()

@@ -1,7 +1,9 @@
 package app.dirhamrub.ui.money
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,7 +76,6 @@ import app.dirhamrub.ui.theme.cardMaterial
 import app.dirhamrub.ui.theme.forMaterial
 import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.LocalReduceMotion
-import app.dirhamrub.ui.theme.motion
 import app.dirhamrub.ui.theme.rememberReflectionTilt
 import app.dirhamrub.ui.theme.surfaceOutline
 
@@ -97,7 +99,8 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
     val ids = remember(cards) { cards.map { it.id } }
     val tilt = rememberReflectionTilt(active = reflectLight && cards.isNotEmpty())
     val byId = remember(cards) { cards.associateBy { it.id } }
-    val drag = remember(ids) { WalletDrag(ids) }
+    val drag = remember { WalletDrag(ids) }
+    SideEffect { drag.syncOrder(ids) }
     val bestId = quote.best?.card?.id?.takeIf { quote.quotes.size > 1 }
     val up = stringResource(R.string.payment_move_up)
     val down = stringResource(R.string.payment_move_down)
@@ -106,12 +109,15 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
         val scroll = rememberLazyListState()
         val collapsing = rememberCollapsingTitle(scroll)
         CollapsingBar(title, actions.onBack, collapsing)
-        val order = drag.order
-        val held = drag.held
+        val order = drag.order.filter(byId::containsKey)
+        val held = drag.held?.takeIf(byId::containsKey)
         val reduceDrag = LocalReduceMotion.current
-        val scale by animateFloatAsState(if (held == null || drag.settling) 1f else 1.02f, motion(170), label = "walletCardLift")
+        val lift = updateTransition(held != null && !drag.settling, label = "walletCardLift")
+        val scale by lift.animateFloat(transitionSpec = { if (reduceDrag) snap() else tween(170) }, label = "scale") {
+            if (it) 1.02f else 1f
+        }
         val placement = tween<IntOffset>(155, easing = FastOutSlowInEasing)
-        HighFrameRate(!reduceDrag && drag.settling)
+        HighFrameRate(!reduceDrag && (lift.isRunning || drag.settling))
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
             LazyColumn(
                 state = scroll,
@@ -144,11 +150,14 @@ fun MoneyScreen(state: MainUiState, actions: MoneyActions, reflectLight: Boolean
                                 accessible,
                             ) { actions.onEditCard(card) }
                         }
-                        Spacer(Modifier.height(if (index == order.lastIndex) 14.dp else 10.dp))
+                        Spacer(Modifier.height(WalletCardGap))
                     }
                 }
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = if (order.isEmpty()) 0.dp else 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         AddTile(R.drawable.ic_card, R.string.money_add_card, R.string.money_add_card_sub, Modifier.weight(1f), actions.onAddCard)
                         AddTile(R.drawable.ic_cash, R.string.money_add_cash, R.string.money_add_cash_sub, Modifier.weight(1f), actions.onAddCash)
                     }

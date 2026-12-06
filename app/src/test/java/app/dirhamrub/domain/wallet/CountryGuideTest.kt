@@ -91,6 +91,9 @@ class CountryGuideTest {
         assertNull(CountryGuideParser.parse("version=$nextVersion\n"))
         val partial = CountryGuideParser.parse("version=$nextVersion\n[JP]\nupdated=$nextVersion\nvisa=yes|Принимают")!!
         assertEquals(local, local.newer(partial))
+        val hollow = local.copy(version = nextVersion, countries = local.countries +
+            ("AE" to CountryGuide("AE", nextVersion, emptyMap())))
+        assertEquals(local, local.newer(hollow))
     }
 
     @Test

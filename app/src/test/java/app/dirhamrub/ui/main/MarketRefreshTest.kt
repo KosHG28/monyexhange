@@ -146,7 +146,7 @@ class MarketRefreshTest {
         val store = ViewModelStore()
         try {
             val days = (0L..5L).map { LocalDate.now().minusDays(40 + it) }
-            val available = days.last()
+            val available = days[1]
             val first = days.first()
             val lastBatch = CompletableDeferred<Unit>()
             val source = Sources().apply {
@@ -168,13 +168,15 @@ class MarketRefreshTest {
             source.result.complete(null)
             vm.refreshRates()
             runCurrent()
-            assertTrue(source.archiveRequests.containsAll(days))
+            assertTrue(first in source.archiveRequests && available in source.archiveRequests)
+            assertFalse(days.last() in source.archiveRequests)
             assertNotNull(vm.state.value.ratesHistory[first])
             assertTrue(vm.navigation.value.archiveLoading)
             assertTrue(vm.state.value.ratesRefreshing)
             lastBatch.complete(Unit)
             runCurrent()
             assertNotNull(vm.state.value.ratesHistory[available])
+            assertTrue(source.archiveRequests.containsAll(days))
             assertFalse(vm.navigation.value.ratesRefreshing)
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
@@ -210,7 +212,32 @@ class MarketRefreshTest {
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 
-    @Test fun `automatic launch without purchase receipts skips archive requests`() = runTest {
+    @Test fun `failed preference writes roll back to the last saved value`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = ViewModelStore()
+        try {
+            val preferences = preferences()
+            val repo = WalletRepository(preferences, MemoryPreferences(), MemoryPreferences(), dispatcher)
+            val vm = MainViewModel(repo, guideDispatcher = dispatcher, calculationDispatcher = dispatcher, sources = Sources())
+            store.put("vm", vm)
+            runCurrent()
+            preferences.beforeUpdate = {
+                preferences.beforeUpdate = {}
+                throw java.io.IOException("temporary write failure")
+            }
+            vm.setWifiOnly(true)
+            runCurrent()
+            assertFalse(vm.state.value.settings.wifiOnly)
+            assertFalse(repo.load().settings.wifiOnly)
+            vm.setWifiOnly(true)
+            runCurrent()
+            assertTrue(vm.state.value.settings.wifiOnly)
+            assertTrue(repo.load().settings.wifiOnly)
+        } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
+    }
+
+    @Test fun `automatic launch without purchase receipts fills only the missing daily trend`() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val store = ViewModelStore()
@@ -219,6 +246,8 @@ class MarketRefreshTest {
             val settings = preferences().also { it.updateData { p -> p.toMutablePreferences().apply { this[setting] = RatesUpdate.LAUNCH.name } } }
             val source = Sources()
             source.result.complete(CbrClient.Fetched(oldRates, "test"))
+            val yesterday = day.minusDays(1)
+            source.archive = mapOf(yesterday to oldRates.copy(date = yesterday))
             val vm = MainViewModel(WalletRepository(settings, MemoryPreferences(), MemoryPreferences(), dispatcher),
                 guideDispatcher = dispatcher, calculationDispatcher = dispatcher, sources = source)
             store.put("vm", vm)
@@ -226,7 +255,8 @@ class MarketRefreshTest {
             vm.setSpend(Currency.USD)
             runCurrent()
             assertEquals(1, source.calls)
-            assertTrue(source.archiveRequests.isEmpty())
+            assertEquals(listOf(yesterday), source.archiveRequests)
+            assertEquals(oldRates.rubPerUnit, vm.state.value.official!!.previousRubPerUnit)
         } finally { store.clear(); runCurrent(); Dispatchers.resetMain() }
     }
 
@@ -251,7 +281,7 @@ class MarketRefreshTest {
                 }
             } }
             val market = MemoryPreferences(preferencesOf(
-                stringPreferencesKey("official_rates") to WalletCodec.encodeRates(oldRates),
+                stringPreferencesKey("official_rates") to WalletCodec.encodeRates(oldRates.copy(previousRubPerUnit = oldRates.rubPerUnit)),
                 longPreferencesKey("official_fetched_at") to System.currentTimeMillis(),
             ))
             val fetch = CompletableDeferred<Unit>()

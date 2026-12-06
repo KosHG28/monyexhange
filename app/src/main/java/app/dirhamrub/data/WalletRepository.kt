@@ -91,14 +91,15 @@ data class StoredState(
     /** Выбор способа оплаты уже переведён на «автовыбор лучшего» (переделка «конвертер»). */
     val selectionAuto: Boolean,
     val settings: AppSettings,
+    val hasLegacyExchangers: Boolean,
 )
 
 internal data class StoredWidget(
     val wallet: Wallet, val official: OfficialRates?, val unionPay: UnionPayRates?,
-    val history: Map<LocalDate, OfficialRates>,
+    val history: Map<LocalDate, OfficialRates>, val rounding: Rounding,
 )
 
-private fun DataStore<Preferences>.widgetPreferences() = data.retryWhen { error, attempt ->
+private fun DataStore<Preferences>.retryingPreferences() = data.retryWhen { error, attempt ->
     if (error !is IOException) return@retryWhen false
     delay(1_000L * (attempt + 1).coerceAtMost(10L))
     true
@@ -119,9 +120,9 @@ class WalletRepository(
 
     /** Only committed preferences that affect a widget render. */
     internal val widgetUpdates = combine(
-        store.widgetPreferences().map { it[WALLET] to it[SET_PRO] }.distinctUntilChanged(),
-        ratesStore.widgetPreferences().map { it[OFFICIAL] to it[RATES_HISTORY] }.distinctUntilChanged(),
-        unionPayStore.widgetPreferences().map { it[UNIONPAY] }.distinctUntilChanged(),
+        store.retryingPreferences().map { Triple(it[WALLET], it[SET_PRO], it[SET_ROUNDING]) }.distinctUntilChanged(),
+        ratesStore.retryingPreferences().map { it[OFFICIAL] to it[RATES_HISTORY] }.distinctUntilChanged(),
+        unionPayStore.retryingPreferences().map { it[UNIONPAY] }.distinctUntilChanged(),
     ) { _, _, _ -> Unit }
 
     internal suspend fun loadWidget(): StoredWidget? = withContext(decodeDispatcher) {
@@ -134,7 +135,19 @@ class WalletRepository(
             WalletCodec.decodeRates(official),
             WalletCodec.decodeUnionPay(unionPayStore.data.first()[UNIONPAY]),
             WalletCodec.decodeHistory(rates[RATES_HISTORY]),
+            rounding(preferences),
         )
+    }
+
+    internal suspend fun confirmedWalletIds(): Set<String>? = withContext(decodeDispatcher) {
+        val preferences = try {
+            store.data.first()
+        } catch (_: IOException) {
+            return@withContext null
+        }
+        val raw = preferences[WALLET]
+        val wallet = if (raw != null) WalletCodec.decode(raw) else legacyWallet(preferences) ?: Wallet()
+        wallet?.cards?.mapTo(HashSet()) { it.id }
     }
 
     private suspend fun encodeWallet(wallet: Wallet): String {
@@ -142,14 +155,18 @@ class WalletRepository(
         return withContext(decodeDispatcher) { WalletCodec.encode(wallet) }.also { encodedWallet = wallet to it }
     }
 
-    suspend fun load(): StoredState = withContext(decodeDispatcher) {
+    suspend fun load(): StoredState = load(onEmptySettings = {})
+
+    /** Only a successful read of empty settings may show onboarding while rate caches are loading. */
+    internal suspend fun load(onEmptySettings: suspend () -> Unit): StoredState = withContext(decodeDispatcher) {
         suspend fun DataStore<Preferences>.read() = data
             .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }.first()
         val (p, r, u) = coroutineScope {
-            val settings = async { store.read() }
+            val settings = async { store.retryingPreferences().first() }
             val rates = async { ratesStore.read() }
             val unionPay = async { unionPayStore.read() }
             val preferences = settings.await()
+            if (preferences.asMap().isEmpty()) onEmptySettings()
             val beforeMigration = rates.await()
             val official = if (RATE_KEYS.any { it in preferences }) {
                 migrateRates(preferences)
@@ -194,6 +211,7 @@ class WalletRepository(
             officialSource = r[OFFICIAL_SOURCE],
             guideText = r[GUIDE],
             selectionAuto = p[SELECTION_AUTO] == true,
+            hasLegacyExchangers = LEGACY_EXCHANGERS in p,
             settings = AppSettings(
                 ratesUpdate = RatesUpdate.entries.firstOrNull { it.name == p[SET_RATES_UPDATE] } ?: RatesUpdate.EVERY_6H,
                 theme = ThemeMode.entries.firstOrNull { it.name == p[SET_THEME] } ?: ThemeMode.SYSTEM,
@@ -205,10 +223,13 @@ class WalletRepository(
                 appIcon = (AppIcon.entries.firstOrNull { it.name == p[SET_APP_ICON] } ?: AppIcon.CLASSIC)
                     .let { if (it == AppIcon.DARK) AppIcon.GOLD else it },
                 wifiOnly = p[SET_WIFI_ONLY] ?: false,
-                rounding = Rounding.entries.firstOrNull { it.name == p[SET_ROUNDING] } ?: Rounding.WHOLE,
+                rounding = rounding(p),
             ),
         )
     }
+
+    private fun rounding(p: Preferences): Rounding =
+        Rounding.entries.firstOrNull { it.name == p[SET_ROUNDING] } ?: Rounding.WHOLE
 
     suspend fun saveSettings(settings: AppSettings) {
         store.edit { p ->
@@ -253,15 +274,6 @@ class WalletRepository(
     /** Курсы обменников из версий до 1.28 (сравнение обменников убрано) — стереть. */
     suspend fun dropLegacy() {
         store.edit { p -> p.remove(LEGACY_EXCHANGERS) }
-    }
-
-    /** Один раз при переходе на автовыбор: кошелёк без ручного выбора и отметка, что переход сделан. */
-    suspend fun markSelectionAuto(wallet: Wallet) = writes.withLock {
-        val encoded = encodeWallet(wallet)
-        store.edit { p ->
-            p[WALLET] = encoded
-            p[SELECTION_AUTO] = true
-        }
     }
 
     suspend fun saveCameraUsed() {
@@ -396,8 +408,9 @@ class WalletRepository(
     suspend fun saveOfficialPrevious(date: LocalDate, rates: Map<Currency, BigDecimal>) {
         ratesStore.edit { p ->
             val current = WalletCodec.decodeRates(p[OFFICIAL]) ?: return@edit
-            if (current.date == date && current.previousRubPerUnit.isEmpty()) {
-                p[OFFICIAL] = WalletCodec.encodeRates(current.copy(previousRubPerUnit = rates))
+            if (current.date == date) {
+                val merged = rates + current.previousRubPerUnit
+                if (merged != current.previousRubPerUnit) p[OFFICIAL] = WalletCodec.encodeRates(current.copy(previousRubPerUnit = merged))
             }
         }
     }

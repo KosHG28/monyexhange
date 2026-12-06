@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -85,6 +87,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -640,7 +643,8 @@ private fun PayList(
     }
     val ids = remember(cards) { cards.map { it.id } }
     val byId = remember(cards) { cards.associateBy { it.id } }
-    val drag = remember(ids, state.wallet.spend) { PaymentDrag(ids) }
+    val drag = remember(state.wallet.spend) { PaymentDrag(ids) }
+    SideEffect { drag.syncOrder(ids) }
     val movable = ids.size > 1
     val reduceDrag = LocalReduceMotion.current || !animateChanges
     HighFrameRate(!reduceDrag && drag.settling)
@@ -648,7 +652,7 @@ private fun PayList(
     val editLabel = stringResource(R.string.card_edit_a11y)
     val up = stringResource(R.string.payment_move_up)
     val down = stringResource(R.string.payment_move_down)
-    val displayed = drag.order
+    val displayed = drag.order.filter(byId::containsKey)
     val primary = LocalTripSharedTransition.current?.primaryCardId
     val homeInput = state.active == Line.HOME
     val input = if (homeInput) state.totals.home else state.totals.spend
@@ -802,8 +806,12 @@ private fun PayRow(
     val shape = RoundedCornerShape(16.dp)
     val reduce = LocalReduceMotion.current || !animateChanges
     val grabTint = if (colors.isDark) Color.White.copy(alpha = 0.08f) else colors.accent.copy(alpha = 0.07f)
-    val grab by animateFloatAsState(if (dragged) 1f else 0f,
-        if (reduce) snap() else tween(if (dragged) 120 else 180), label = "paymentGrab")
+    val grabTransition = updateTransition(dragged, label = "paymentGrab")
+    val grab by grabTransition.animateFloat(
+        transitionSpec = { if (reduce) snap() else tween(if (targetState) 120 else 180) },
+        label = "progress",
+    ) { if (it) 1f else 0f }
+    HighFrameRate(!reduce && grabTransition.isRunning)
     val bg by animateColorAsState(
         colors.payRowSurface(selected, isBest),
         if (reduce) snap() else tween(180), label = "paySurface",

@@ -29,14 +29,14 @@ object CurrencySearch {
         "кипр" to "CY", "лимасол" to "CY", "пафос" to "CY", "крит" to "GR", "родос" to "GR", "афины" to "GR",
     )
 
-    private data class CurrencyTerms(val words: List<String>, val code: String, val symbol: String) {
-        fun matches(query: String): Boolean = words.any { it.startsWith(query) } || code.startsWith(query) || symbol == query
+    private data class CurrencyTerms(val name: String, val words: List<String>, val code: String, val symbol: String) {
+        fun matches(query: String): Boolean = name.startsWith(query) || words.any { it.startsWith(query) } || code.startsWith(query) || symbol == query
     }
 
     private data class CountryTerms(val country: Country, val name: String, val words: List<String>, val alias: List<String>)
 
     private val currencyTerms by lazy {
-        Currency.entries.map { CurrencyTerms(words(it.nameRu), it.code.lowercase(), normalize(it.symbol)) }
+        Currency.entries.map { CurrencyTerms(normalize(it.nameRu), words(it.nameRu), it.code.lowercase(), normalize(it.symbol)) }
     }
 
     private val countryTerms by lazy {
@@ -53,18 +53,29 @@ object CurrencySearch {
         return findCountries(q)
     }
 
-    private fun findCountries(q: String): List<Country> {
+    private fun matchingPlaces(query: String): Set<String> {
         val places = HashSet<String>()
         for ((place, iso) in PLACES) {
-            if (place.startsWith(q) || q.length >= 4 && place.contains(q)) places += iso
+            if (place.startsWith(query) || query.length >= 4 && place.contains(query)) places += iso
         }
+        return places
+    }
+
+    private fun CountryTerms.matchesName(query: String): Boolean =
+        name.startsWith(query) || words.any { it.startsWith(query) }
+
+    private fun CountryTerms.matchesAlias(query: String, places: Set<String>): Boolean =
+        country.iso in places || alias.any { it.startsWith(query) }
+
+    private fun findCountries(q: String): List<Country> {
+        val places = matchingPlaces(q)
         val names = ArrayList<Country>()
         val aliases = ArrayList<Country>()
         val currencies = ArrayList<Country>()
         for (row in countryTerms) {
             when {
-                row.name.startsWith(q) || row.words.any { it.startsWith(q) } -> names += row.country
-                row.country.iso in places || row.alias.any { it.startsWith(q) } -> aliases += row.country
+                row.matchesName(q) -> names += row.country
+                row.matchesAlias(q, places) -> aliases += row.country
                 currencyTerms[row.country.currency.ordinal].matches(q) -> currencies += row.country
             }
         }
@@ -77,7 +88,12 @@ object CurrencySearch {
     fun currencies(query: String, among: List<Currency>): List<Currency> {
         val q = normalize(query)
         if (q.isEmpty()) return among
-        val byCountry = findCountries(q).mapTo(HashSet()) { it.currency }
+        val places = matchingPlaces(q)
+        val byCountry = java.util.EnumSet.noneOf(Currency::class.java)
+        for (row in countryTerms) {
+            val currency = row.country.currency
+            if (currency !in byCountry && (row.matchesName(q) || row.matchesAlias(q, places))) byCountry += currency
+        }
         val explicit = ArrayList<Currency>()
         val implicit = ArrayList<Currency>()
         for (currency in among) {
@@ -90,5 +106,10 @@ object CurrencySearch {
 
     private fun words(s: String): List<String> = normalize(s).split(' ', '-', ',', '(', ')').filter { it.isNotEmpty() }
 
-    private fun normalize(s: String): String = s.trim().lowercase().replace('ё', 'е')
+    private fun normalize(s: String): String {
+        val normalized = s.trim().lowercase().replace('ё', 'е')
+        return if (normalized.any(Char::isWhitespace)) normalized.replace(whitespace, " ") else normalized
+    }
+
+    private val whitespace = Regex("\\s+")
 }

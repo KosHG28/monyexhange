@@ -5,7 +5,12 @@ import app.dirhamrub.domain.wallet.ReceiptScanner
 import app.dirhamrub.domain.wallet.sign
 import java.util.Locale
 
-data class PhotoPrice(val candidate: PriceCandidate, val currency: Currency, val needsReview: Boolean)
+data class PhotoPrice(
+    val candidate: PriceCandidate,
+    val currency: Currency,
+    val needsReview: Boolean,
+    val needsCurrencyChoice: Boolean = false,
+)
 
 private val priceMarkers = buildMap<String, Set<Currency>> {
     fun add(mark: String, currency: Currency) {
@@ -31,13 +36,14 @@ private val markerPattern = Regex(
         ")(?!\\p{L})",
 )
 
+private fun adjacentMarkers(line: String) = markerPattern.findAll(line).filter { match ->
+    val before = line.substring(0, match.range.first).trimEnd()
+    val after = line.substring(match.range.last + 1).trimStart()
+    before.lastOrNull()?.isDigit() == true || after.firstOrNull()?.isDigit() == true
+}
+
 private fun priceCurrencies(line: String, spend: Currency): Set<Currency> {
-    val matches = markerPattern.findAll(line).mapNotNull { match ->
-        val before = line.substring(0, match.range.first).trimEnd()
-        val after = line.substring(match.range.last + 1).trimStart()
-        if (before.lastOrNull()?.isDigit() != true && after.firstOrNull()?.isDigit() != true) null
-        else priceMarkers[match.value.uppercase(Locale.ROOT)]
-    }.toList()
+    val matches = adjacentMarkers(line).mapNotNull { priceMarkers[it.value.uppercase(Locale.ROOT)] }.toList()
     val explicit = matches.mapNotNull { it.singleOrNull() }.toSet()
     return matches.flatMap { options ->
         val currency = options.singleOrNull() ?: options.intersect(explicit).singleOrNull() ?: spend.takeIf { it in options }
@@ -87,6 +93,38 @@ fun livePriceBlocks(blocks: List<OcrBlock>, spend: Currency): List<OcrBlock> =
         segments
     }
 
+private val photoAmount = Regex("""\p{Nd}+(?:(?:[.,٫٬\u00A0\u202F]\p{Nd}+)|(?: \p{Nd}{3}(?!\p{Nd})))*""")
+
+/** Split only when every amount can be paired with exactly one printed marker. */
+private fun OcrLine.splitCurrencyAmounts(spend: Currency): List<OcrLine> {
+    val source = text
+    val markers = adjacentMarkers(source).toList()
+    if (markers.size < 2) return emptyList()
+    val postfix = source.take(markers.first().range.first).any(Char::isDigit)
+    val boundaries = listOf(0) + if (postfix) {
+        markers.dropLast(1).map { it.range.last + 1 } + source.length
+    } else {
+        markers.drop(1).map { it.range.first } + source.length
+    }
+    return boundaries.zipWithNext().map { (start, end) ->
+        val text = source.substring(start, end)
+        if (priceCurrencies(text, spend).size != 1 || photoAmount.findAll(text).count() != 1) return emptyList()
+        var offset = 0
+        val slice = words.mapNotNull { word ->
+            val from = (start - offset).coerceIn(0, word.text.length)
+            val until = (end - offset).coerceIn(0, word.text.length)
+            offset += word.text.length + 1
+            if (from >= until) null else if (from == 0 && until == word.text.length) word
+            else {
+                val left = word.box.left + word.box.width * from / word.text.length
+                val right = word.box.left + word.box.width * until / word.text.length
+                word.copy(text = word.text.substring(from, until), box = word.box.copy(left = left, right = right))
+            }
+        }
+        copy(words = slice)
+    }
+}
+
 /** Parse frozen OCR once. A price with a foreign marker must not be quoted in the active currency. */
 fun photoPrices(blocks: List<OcrBlock>, spend: Currency, bounds: Box?): List<PhotoPrice> =
     blocks.flatMap { block ->
@@ -99,9 +137,13 @@ fun photoPrices(blocks: List<OcrBlock>, spend: Currency, bounds: Box?): List<Pho
         if (explicit.any { currencies -> currencies.any { it != spend } }) {
             lines.flatMapIndexed { index, line ->
                 val currencies = explicit[index]
-                val printed = currencies.singleOrNull() ?: spend
-                PriceParser(PriceCurrency.of(printed.code)).parse(listOf(OcrBlock(listOf(line))), bounds).map {
-                    PhotoPrice(it, printed, printed != spend || currencies.size != 1 || !it.hasCurrency)
+                val segments = if (currencies.size > 1) line.splitCurrencyAmounts(spend) else emptyList()
+                (segments.ifEmpty { listOf(line) }).flatMap { segment ->
+                    val options = if (segments.isEmpty()) currencies else priceCurrencies(segment.text, spend)
+                    val printed = options.singleOrNull() ?: spend
+                    PriceParser(PriceCurrency.of(printed.code)).parse(listOf(OcrBlock(listOf(segment))), bounds).map {
+                        PhotoPrice(it, printed, printed != spend || options.size != 1 || !it.hasCurrency, options.size > 1)
+                    }
                 }
             }
         } else {

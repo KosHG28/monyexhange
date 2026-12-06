@@ -19,6 +19,7 @@ timeout 180s adb logcat -b crash -b main -b system -v brief AndroidRuntime:E lib
 android_log_pid=$!
 python3 tools/ui-editor-161.py --rate-row
 python3 tools/ui-editor-161.py --purchase-alert
+python3 tools/ui-editor-161.py --payment-flights
 kill "$android_log_pid" 2>/dev/null || true
 python3 - <<'PY'
 from pathlib import Path

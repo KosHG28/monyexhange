@@ -65,7 +65,13 @@ data class CountryGuides(val version: LocalDate, val countries: Map<String, Coun
 
     /** Обновление справочника должно содержать все страны предыдущей копии. */
     fun newer(other: CountryGuides?): CountryGuides =
-        if (other != null && other.version.isAfter(version) && other.countries.keys.containsAll(countries.keys)) other else this
+        if (other != null && other.version.isAfter(version) && countries.all { (iso, old) ->
+                other.countries[iso]?.let { !old.hasContent || it.hasContent } == true
+            }) other else this
+
+    private val CountryGuide.hasContent: Boolean
+        get() = networks.isNotEmpty() || cash.isNotEmpty() || atm.isNotEmpty() || exchange.isNotEmpty() ||
+            tips.isNotEmpty() || export.isNotEmpty() || notes != null
 }
 
 /**

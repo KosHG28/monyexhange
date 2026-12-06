@@ -20,6 +20,8 @@ import java.io.File
  */
 data class ReceiptFile(val file: File, val revision: Long)
 
+data class ReceiptAttachment(val uri: Uri, val receiptId: String?)
+
 object ReceiptShots {
     private const val MAX_SIDE = 1600
     private val writes = Mutex()
@@ -30,6 +32,19 @@ object ReceiptShots {
     fun purchaseKind(spendCode: String): String = "buy-$spendCode"
     const val TRANSFER_KIND = "topup"
 
+    internal fun legacyId(cardId: String, kind: String, index: Int): String =
+        UUID.nameUUIDFromBytes("$cardId/$kind/$index".toByteArray()).toString()
+
+    private fun receiptId(card: BankCard, kind: String, legacy: Boolean = false): String? {
+        if (kind == TRANSFER_KIND) {
+            val receipt = card.transfer ?: return null
+            return receipt.receiptId ?: if (legacy) legacyId(card.id, kind, 0) else null
+        }
+        val currency = app.dirhamrub.domain.wallet.Currency.byCode(kind.removePrefix("buy-")) ?: return null
+        val receipt = card.purchaseFor(currency) ?: return null
+        return receipt.receiptId ?: if (legacy) legacyId(card.id, "purchase", card.purchases.lastIndexOf(receipt)) else null
+    }
+
     fun file(context: Context, cardId: String, kind: String): File = File(dir(context), "${safe(cardId)}-$kind.jpg")
 
     /** Все сохранённые скриншоты карты, новые первыми. */
@@ -38,14 +53,26 @@ object ReceiptShots {
 
     /** File metadata is acquired off-main, not during composition of image thumbnails. */
     suspend fun entries(context: Context, card: BankCard, kinds: Set<String>): List<ReceiptFile> = withContext(Dispatchers.IO) {
-        kinds.mapNotNull { kind ->
-            val matching = identifiedFile(context, card, kind)?.takeIf(File::isFile)
-                ?: file(context, card.id, kind).takeIf(File::isFile)
-            matching?.let { ReceiptFile(it, it.lastModified()) }
+        kinds.flatMap { kind ->
+            val bound = receiptIds(card, kind).map { stableFile(context, card, kind, it) }.filter(File::isFile)
+            (bound + listOfNotNull(existingFile(context, card, kind))).distinct().map { ReceiptFile(it, it.lastModified()) }
         }.sortedByDescending { it.revision }
     }
 
-    private fun identifiedFile(context: Context, card: BankCard, kind: String): File? {
+    private fun receiptIds(card: BankCard, kind: String): Set<String> =
+        if (kind == TRANSFER_KIND) (listOfNotNull(card.transfer) + card.history).mapNotNull { it.receiptId }.toSet()
+        else card.purchases.filter { purchaseKind(it.spend.code) == kind }.mapNotNull { it.receiptId }.toSet()
+
+    private fun stableFile(context: Context, card: BankCard, kind: String, receiptId: String): File =
+        file(context, card.id, "$kind-${safe(receiptId)}")
+
+    private fun existingFile(context: Context, card: BankCard, kind: String): File? =
+        identifiedFile(context, card, kind)?.takeIf(File::isFile)
+            ?: identifiedFile(context, card, kind, useId = false)?.takeIf(File::isFile)
+            ?: file(context, card.id, kind).takeIf(File::isFile)
+
+    private fun identifiedFile(context: Context, card: BankCard, kind: String, useId: Boolean = true): File? {
+        if (useId) receiptId(card, kind)?.let { return stableFile(context, card, kind, it) }
         val identity = if (kind == TRANSFER_KIND) {
             val receipt = card.transfer ?: return null
             listOf(card.currency.code, receipt.sentCurrency.code, receipt.date.toString(),
@@ -81,11 +108,27 @@ object ReceiptShots {
         }
     }.getOrNull()
 
-    suspend fun prepare(context: Context, card: BankCard, images: Map<String, Uri>): Boolean = writes.withLock {
+    suspend fun prepare(
+        context: Context,
+        card: BankCard,
+        images: Map<String, ReceiptAttachment>,
+        previous: BankCard? = null,
+        changedKinds: Set<String> = emptySet(),
+    ): Boolean = writes.withLock {
         withContext(Dispatchers.IO) {
-            images.all { (kind, uri) ->
+            val moved = changedKinds.all { kind ->
+                val old = previous ?: return@all true
+                val id = receiptId(old, kind, legacy = true)?.takeIf { it in receiptIds(card, kind) } ?: return@all true
+                if (images[kind]?.receiptId == id) return@all true
+                val source = existingFile(context, old, kind) ?: return@all true
+                val target = stableFile(context, card, kind, id)
+                source == target || writeDraft(source, target)
+            }
+            moved && images.all { (kind, attachment) ->
+                val uri = attachment.uri
                 val source = uri.path?.let(::File)?.takeIf { uri.scheme == "file" && it.parentFile == draftDir(context) }
-                val target = identifiedFile(context, card, kind)
+                val target = attachment.receiptId?.let { stableFile(context, card, kind, it) }
+                    ?: identifiedFile(context, card, kind)
                 if (source == null || target == null) false else writeDraft(source, target)
             }
         }
@@ -109,9 +152,10 @@ object ReceiptShots {
         withContext(Dispatchers.IO) {
             val files = list(context, card.id)
             for (kind in kinds) {
-                val keep = identifiedFile(context, card, kind)
+                val keep = receiptIds(card, kind).mapTo(HashSet()) { stableFile(context, card, kind, it) }
+                identifiedFile(context, card, kind)?.let { keep += it }
                 val legacy = file(context, card.id, kind)
-                files.filter { it != keep && (it == legacy || it.name.startsWith(legacy.nameWithoutExtension + "-")) }
+                files.filter { it !in keep && (it == legacy || it.name.startsWith(legacy.nameWithoutExtension + "-")) }
                     .forEach { AtomicFile(it).delete() }
             }
         }
@@ -125,7 +169,7 @@ object ReceiptShots {
     }
 
     /** Скриншоты карт, которых больше нет (удалили, или новую карту не сохранили). */
-    fun cleanup(context: Context, cardIds: Set<String>, olderThanMillis: Long = System.currentTimeMillis()) {
+    suspend fun cleanup(context: Context, cardIds: Set<String>, olderThanMillis: Long = System.currentTimeMillis()) = writes.withLock {
         val keep = cardIds.map(::safe).toSet()
         val expired = olderThanMillis - 7 * 24 * 60 * 60 * 1_000L
         draftDir(context).listFiles()?.forEach { if (it.lastModified() < expired) it.delete() }

@@ -31,6 +31,11 @@
         android:theme="@style/Theme.DirhamRub"
         tools:targetApi="37">
 
+        <!-- The camera and bank import initialize ML Kit on demand. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            tools:node="remove" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

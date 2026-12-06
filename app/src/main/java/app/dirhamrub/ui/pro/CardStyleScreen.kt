@@ -57,16 +57,20 @@ import app.dirhamrub.ui.main.MainUiState
 import app.dirhamrub.ui.main.fullLabelRes
 import app.dirhamrub.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** A local visual draft; applying rebases it onto the latest saved card in MainViewModel. */
 @Composable
-internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, CardMaterial) -> Unit, onDismiss: () -> Unit) {
+internal fun CardStyleScreen(state: MainUiState, onApply: suspend (String, Int, Int?, CardMaterial) -> Boolean, onDismiss: () -> Unit) {
     val cards = state.wallet.cards.filter { it.kind == CardKind.CARD }
     var chosenId by rememberSaveable { mutableStateOf(state.selectedCard?.id ?: cards.firstOrNull()?.id) }
     val card = cards.firstOrNull { it.id == chosenId } ?: cards.firstOrNull()
     val colors = AppTheme.colors
-    FullScreen(onDismissRequest = onDismiss) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var applying by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var applyFailed by androidx.compose.runtime.remember { mutableStateOf(false) }
+    FullScreen(onDismissRequest = onDismiss, interceptBack = { applying }) {
         var applied by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(applied) {
             if (applied) {
@@ -75,7 +79,7 @@ internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, Ca
             }
         }
         Column(Modifier.fillMaxSize().imePadding()) {
-            ScreenBar(onBack = { close() }, title = stringResource(R.string.style_title))
+            ScreenBar(onBack = { if (!applying) close() }, title = stringResource(R.string.style_title))
             if (card == null) {
                 Text(stringResource(R.string.style_empty), style = AppTheme.type.body, color = colors.muted, modifier = Modifier.padding(24.dp))
             } else {
@@ -113,7 +117,7 @@ internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, Ca
                 HighFrameRate(sweep.isRunning)
                 CompositionLocalProvider(LocalCardTilt provides reflectionTilt) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-                        CardChoice(cards, draft) { if (!applied) chosenId = it }
+                        CardChoice(cards, draft) { if (!applied && !applying) chosenId = it }
                         Box(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                             .clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
                             BankCardView(draft, q, state.wallet.spend, state.wallet.home, sum, true, null, {}, {},
@@ -131,7 +135,7 @@ internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, Ca
                             Spacer(Modifier.height(10.dp))
                             if (customOpen) {
                                 CustomColorEditor(hex, { input ->
-                                    if (!applied) {
+                                    if (!applied && !applying) {
                                         hex = input
                                         val presetRgb = CardPalette.style(preset).start.toArgb() and 0xFFFFFF
                                         val entered = CardAppearance.parseHex(input)
@@ -140,20 +144,20 @@ internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, Ca
                                 }, rgb)
                             } else {
                                 ColorPresets(preset, custom, {
-                                    if (!applied && (custom || preset != it)) {
+                                    if (!applied && !applying && (custom || preset != it)) {
                                         preset = it
                                         custom = false
                                         sweepRequest++
                                     }
                                 }, {
-                                    if (!applied) {
+                                    if (!applied && !applying) {
                                         if (!custom) hex = CardAppearance.hex(CardPalette.style(preset).start.toArgb() and 0xFFFFFF)
                                         customOpen = true
                                     }
                                 })
                             }
                             HorizontalDivider(Modifier.padding(vertical = 10.dp), color = colors.line)
-                            MaterialOptions(draft, enabled = !applied && state.settings.pro) {
+                            MaterialOptions(draft, enabled = !applied && !applying && state.settings.pro) {
                                 if (material != it) {
                                     material = it
                                     sweepRequest++
@@ -165,17 +169,33 @@ internal fun CardStyleScreen(state: MainUiState, onApply: (String, Int, Int?, Ca
                         AppearanceRow(draft, sum, state.wallet.home)
                     }
                 }
+                if (applyFailed) {
+                    Text(stringResource(R.string.editor_storage_failed), color = colors.danger,
+                        modifier = Modifier.padding(horizontal = 16.dp))
+                }
                 ScreenAction(
                     label = stringResource(if (applied) R.string.style_applied else R.string.style_apply),
                     onClick = {
-                        if (!applied) {
-                            applied = true
+                        if (!applied && !applying) {
+                            applying = true
+                            applyFailed = false
                             focus.clearFocus()
-                            onApply(card.id, preset, if (custom) rgb else null, material)
+                            val selectedStyle = preset
+                            val selectedColor = rgb.takeIf { custom }
+                            val selectedMaterial = material
+                            scope.launch {
+                                try {
+                                    applied = onApply(card.id, selectedStyle, selectedColor, selectedMaterial)
+                                    applyFailed = !applied
+                                } finally {
+                                    applying = false
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp),
                     enabled = state.settings.pro && changed && (!custom || rgb != null) && !applied,
+                    loading = applying,
                     confirmed = applied,
                 )
             }

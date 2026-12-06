@@ -1,12 +1,16 @@
 package app.dirhamrub.ui.cards
 
+import app.dirhamrub.data.ReceiptAttachment
 import app.dirhamrub.data.ReceiptShots
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.graphics.graphicsLayer
 import app.dirhamrub.ui.components.CardMorph
 import app.dirhamrub.ui.components.cardFlightBounds
+import app.dirhamrub.ui.components.visibleFlightBounds
+import androidx.compose.ui.layout.boundsInRoot
 import kotlinx.coroutines.delay
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -81,7 +85,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.toMutableStateList
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -121,6 +124,7 @@ import app.dirhamrub.domain.wallet.CardKind
 import app.dirhamrub.domain.wallet.CardQuote
 import app.dirhamrub.domain.wallet.CardNetwork
 import app.dirhamrub.domain.wallet.Currency
+import app.dirhamrub.domain.wallet.EmvBrand
 import app.dirhamrub.domain.wallet.HISTORY_MAX
 import app.dirhamrub.domain.wallet.ManualRate
 import app.dirhamrub.domain.wallet.OfficialRates
@@ -148,6 +152,7 @@ import app.dirhamrub.ui.theme.surfaceOutline
 import app.dirhamrub.ui.theme.AppTheme
 import java.math.BigDecimal
 import java.time.LocalDate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -164,7 +169,7 @@ fun CardEditorScreen(
     spend: Currency,
     home: Currency,
     official: OfficialRates?,
-    onSave: suspend (BankCard, Map<String, android.net.Uri>, Set<String>) -> Boolean,
+    onSave: suspend (BankCard, Map<String, ReceiptAttachment>, Set<String>) -> Boolean,
     onDelete: suspend () -> Boolean,
     onDismiss: () -> Unit,
     /** Курсы UnionPay — для карт UnionPay. */
@@ -186,6 +191,7 @@ fun CardEditorScreen(
     /** Сразу открыть выбор скриншота банка (Pro: ярлык «Чек из скриншота»). */
     startScan: Boolean = false,
     coveredByCamera: Boolean = false,
+    registerExitCheck: ((() -> Boolean?) -> Unit)? = null,
 ) {
     val previewAmount = amount.takeIf { it.signum() > 0 } ?: PREVIEW_AMOUNT
     val colors = AppTheme.colors
@@ -222,7 +228,7 @@ fun CardEditorScreen(
         }
     }
     var transferMode by rememberSaveable(card.id) { mutableStateOf(card.transferMode) }
-    val atmSources = cards.filter { it.kind == CardKind.CARD && it.id != card.id }
+    val atmSources = remember(cards, card.id) { cards.filter { it.kind == CardKind.CARD && it.id != card.id } }
     val referenceAtOpen = remember(card.id) { official }
     fun boughtUnitFor(c: Currency, receipt: TransferReceipt?): BigDecimal = Numbers.unitFor(
         receipt?.bought?.takeIf { it.second == home && it.first.signum() > 0 }?.first
@@ -233,7 +239,7 @@ fun CardEditorScreen(
         Numbers.plain(it.first.multiply(boughtUnitFor(receipt.sentCurrency, receipt), MC), 4)
     }.orEmpty()
     val regular = rememberSaveable(card.id, saver = fundingDraftSaver) {
-        FundingDraft(savedRegular, home, boughtAt = displayBought(savedRegular))
+        FundingDraft(savedRegular, home, boughtAt = displayBought(savedRegular), legacyId = savedRegular?.let { ReceiptShots.legacyId(card.id, "topup", savedTransfers.indexOf(it)) })
     }
     val withdrawal = rememberSaveable(card.id, saver = fundingDraftSaver) {
         val first = atmSources.firstOrNull()
@@ -247,16 +253,29 @@ fun CardEditorScreen(
     var fromCard by funding.fromCard
     var boughtAt by funding.boughtAt
     val boughtUnit = boughtUnitFor(sentCurrency, funding.original.value)
-    val purchases = rememberSaveable(card.id, saver = purchaseDraftsSaver) {
-        mutableStateListOf<PurchaseDraft>().apply {
-            card.purchases.forEachIndexed { i, p -> add(PurchaseDraft(i, p.spend, field(p.paid), field(p.price), p.date)) }
-            // Открыли по подсказке «добавить чек»: сразу пустая строка покупки в валюте трат.
+    val purchaseBaseline = remember(card.id) {
+        card.purchases.mapIndexed { i, p ->
+            listOf(i.toString(), p.spend.code, field(p.paid), field(p.price), p.date.toString(),
+                p.receiptId ?: ReceiptShots.legacyId(card.id, "purchase", i))
+        }
+    }
+    val purchaseSaver = remember(purchaseBaseline) { purchaseDraftsSaver(purchaseBaseline) }
+    val purchases = rememberSaveable(card.id, saver = purchaseSaver) {
+        purchaseBaseline.map(::decodePurchaseDraft).toMutableStateList().apply {
             if (addPurchaseFor != null && !cash) {
                 add(PurchaseDraft(card.purchases.size, addPurchaseFor, "", "", LocalDate.now()))
             }
         }
     }
     var nextKey by rememberSaveable(card.id) { mutableStateOf(purchases.size) }
+    val purchaseReceipts by remember(card.purchases, purchases) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            purchases.mapNotNull { draft -> draft.receiptFor(card.purchases.getOrNull(draft.key)) }
+        }
+    }
+    val invalidPurchaseIndex by remember(purchases) {
+        derivedStateOf(structuralEqualityPolicy()) { purchases.indexOfFirst { it.hasInvalidAmounts } }
+    }
     // Свой курс — на ту же единицу, что в итоге и на картах («100 ₸ = …»); единица считается один раз при открытии,
     // чтобы не менялась, пока курс набирают.
     val manualUnit = rememberSaveable(card.id, rateSpend) {
@@ -283,7 +302,7 @@ fun CardEditorScreen(
     val context = LocalContext.current
     val haptics = rememberHaptics()
     var scan by remember(card.id) { mutableStateOf<ScanResult?>(null) }
-    var bankReview by remember(card.id) { mutableStateOf<BankReview?>(null) }
+    var bankReview by rememberSaveable(card.id, stateSaver = bankReviewSaver) { mutableStateOf<BankReview?>(null) }
     val stagedShots = rememberSaveable(card.id, saver = stagedShotsSaver) { mutableMapOf<String, StagedReceiptImage>() }
     var currencyConflict by remember(card.id) { mutableStateOf(false) }
     fun hasReceiptAmounts(): Boolean =
@@ -314,7 +333,11 @@ fun CardEditorScreen(
         val previous = history.filter { !cash || (it.fromCard != null) == atm }.maxByOrNull { it.date }
         if (previous != null) history.remove(previous)
         funding.replace(previous, if (cash && atm) sentCurrency else home, displayBought(previous))
-        if (cash && atm && previous == null) funding.fromCard.value = source
+        if (cash && atm && previous == null) {
+            val liveSource = atmSources.firstOrNull { it.id == source } ?: atmSources.firstOrNull()
+            funding.fromCard.value = liveSource?.id
+            liveSource?.let { funding.sentCurrency.value = it.currency }
+        }
         if (history.isEmpty()) transferMode = TransferMode.LAST
         transferOpen = previous != null
     }
@@ -337,7 +360,9 @@ fun CardEditorScreen(
                     return@NfcCardReader
                 }
             }
-            if (!result.info.needsIssuerChoice) network = result.info.network
+            if (result.info.brand != EmvBrand.OTHER && !result.info.needsIssuerChoice) {
+                network = result.info.network
+            }
             haptics.play(Haptic.TICK)
         } else {
             haptics.play(Haptic.REJECT)
@@ -363,8 +388,12 @@ fun CardEditorScreen(
             val candidates = receipt?.let {
                 withContext(Dispatchers.Default) { recoverOcr("BankImport") { BankImport.candidates(it.lines, cardCurrency) } }
             }
+            if (pendingSave != null || deleting || saved) {
+                scan = null
+                return@launch
+            }
             scan = when {
-                receipt == null || candidates == null || (pro && receipt.draftUri == null) -> ScanResult.ReadError
+                receipt == null || candidates == null -> ScanResult.ReadError
                 candidates.isEmpty() -> ScanResult.NotFound
                 else -> null
             }
@@ -389,12 +418,12 @@ fun CardEditorScreen(
         val original = data.original.value?.takeIf { it.sentCurrency == sourceCurrency && it.fromCard == sourceId }
         val sameAmounts = original != null && original.sent.compareTo(sentValue) == 0 && original.got.compareTo(gotValue) == 0
         val keptBought = original?.bought?.takeIf {
-            (fromAtm && sameAmounts) || (!fromAtm && data.boughtAt.value == displayBought(original))
+            fromAtm || data.boughtAt.value == displayBought(original)
         }
         val newBought = if (fromAtm || sourceCurrency == home) null else
             Numbers.parse(data.boughtAt.value)?.takeIf { it.signum() > 0 }?.divide(boughtUnitFor(sourceCurrency, original), MC)
         val unchangedRate = original?.bought == keptBought && (keptBought != null || newBought == null)
-        if (sameAmounts && unchangedRate) return original
+        if (sameAmounts && unchangedRate) return original.copy(receiptId = data.receiptId.value)
         val receipt = TransferReceipt(
             sentValue,
             sourceCurrency,
@@ -404,8 +433,10 @@ fun CardEditorScreen(
             keptBought?.second ?: newBought?.let { home },
             fromCard = sourceId,
             sourceRateEstimated = keptBought != null && original.sourceRateEstimated,
+            receiptId = data.receiptId.value,
         )
         val source = if (fromAtm) atmSources.firstOrNull { it.id == sourceId } else null
+        if (fromAtm && source == null && original == null) return null
         return if (source == null) receipt else receipt.preserveWithdrawalCost(source, home, official)
     }
 
@@ -413,17 +444,10 @@ fun CardEditorScreen(
         val today = LocalDate.now()
         val active = fundingReceipt(funding, cash && atm)
         val inactive = if (cash && forSave) fundingReceipt(if (atm) regular else withdrawal, !atm) else null
-        val drafts = if (inactive != null && savedTransfer != null && inactive == savedTransfer &&
-            active == funding.original.value
+        val drafts = if (inactive != null && savedTransfer != null && inactive.copy(receiptId = savedTransfer.receiptId) == savedTransfer &&
+            active?.copy(receiptId = funding.original.value?.receiptId) == funding.original.value
         ) listOfNotNull(inactive, active) else listOfNotNull(active, inactive)
         val saved = drafts + if (forSave) history.toList() else history.filter { !cash || (it.fromCard != null) == atm }
-        // У наличных покупок по чекам нет: платят ровно ценой в той же валюте.
-        val receipts = if (kind == CardKind.CASH) emptyList() else purchases.mapNotNull { d ->
-            val receipt = d.receipt ?: return@mapNotNull null
-            val old = card.purchases.getOrNull(d.key)
-            old?.takeIf { it.spend == receipt.spend && it.date == receipt.date &&
-                it.paid.compareTo(receipt.paid) == 0 && it.price.compareTo(receipt.price) == 0 } ?: receipt
-        }
         val manualValue = Numbers.parse(manual)?.takeIf { manualOn && it.signum() > 0 }?.divide(manualUnit)
         val oldManual = card.manualFor(rateSpend, home)
         val updatedManual = manualValue?.let { value ->
@@ -431,7 +455,7 @@ fun CardEditorScreen(
         }
         val otherManual = card.manual.filterNot { it.spend == rateSpend && it.home == home }
         val previewOrSaved = card.copy(
-            name = name.trim().ifEmpty { defaultName },
+            name = if (forSave) name.trim().ifEmpty { defaultName } else card.name,
             currency = currency,
             kind = kind,
             // UnionPay (российская и зарубежная) — ещё и пересчёт по курсу UnionPay; российская хранится как раньше,
@@ -441,21 +465,32 @@ fun CardEditorScreen(
             history = emptyList(),
             transferMode = if (saved.size <= 1) TransferMode.LAST else transferMode,
             transfer = null,
-            purchases = receipts,
+            purchases = if (cash) emptyList() else purchaseReceipts,
             manual = otherManual + listOfNotNull(updatedManual),
         )
         if (forSave) return previewOrSaved.withTransfers(saved)
         return previewOrSaved.copy(transfer = active, history = saved.drop(if (active != null) 1 else 0))
     }
 
-    fun invalid(data: FundingDraft): Boolean = pairInvalid(data.sent.value, data.got.value)
+    fun invalid(data: FundingDraft): Boolean {
+        if (pairInvalid(data.sent.value, data.got.value)) return true
+        if (data !== withdrawal || !data.hasAmounts) return false
+        val source = data.fromCard.value ?: return true
+        return source != data.original.value?.fromCard && atmSources.none { it.id == source }
+    }
     fun invalidManual(): Boolean = manualOn && Numbers.parse(manual)?.signum() != 1
     fun invalid(): Boolean = invalidManual() || invalid(regular) || (cash && invalid(withdrawal)) ||
-        (!cash && purchases.any { pairInvalid(it.paid, it.price) })
+        (!cash && invalidPurchaseIndex >= 0)
 
     // A partially filled tab is dirty even when it contains no complete receipt yet.
-    val initial = rememberSaveable(card.id, saver = bankCardSaver) { build(forSave = true) }
-    fun dirty(): Boolean = invalid() || build(forSave = true) != initial
+    val savedBaseline = rememberSaveable(card.id) { fingerprint(build(forSave = true)) }
+    val initial = remember(savedBaseline) {
+        WalletCodec.decode(savedBaseline)?.cards?.singleOrNull()?.let(::fingerprint) ?: savedBaseline
+    }
+    fun dirty(): Boolean = invalid() || bankReview != null || stagedShots.isNotEmpty() || fingerprint(build(forSave = true)) != initial
+    SideEffect {
+        registerExitCheck?.invoke { if (pendingSave != null || deleting) null else dirty() }
+    }
     fun back() {
         if (pendingSave != null || deleting) return
         if (dirty()) confirmExit = true else close()
@@ -468,12 +503,14 @@ fun CardEditorScreen(
       LaunchedEffect(pendingSave) {
           val result = pendingSave ?: return@LaunchedEffect
           val images = stagedShots.mapNotNull { (key, image) ->
-              if (image.matches(result)) key to image.uri else null
+              if (image.matches(result)) key to ReceiptAttachment(image.uri, image.receiptId) else null
           }.toMap()
           val staleShots = card.purchases.map { it.spend }.distinct().mapNotNull { spend ->
-              ReceiptShots.purchaseKind(spend.code).takeIf { card.purchaseFor(spend) != result.purchaseFor(spend) }
+              ReceiptShots.purchaseKind(spend.code).takeIf {
+                  card.purchases.filter { it.spend == spend } != result.purchases.filter { it.spend == spend }
+              }
           }.toMutableSet()
-          if (savedTransfer != null && savedTransfer !in (listOfNotNull(result.transfer) + result.history)) {
+          if (card.transfer != result.transfer || card.history != result.history) {
               staleShots += ReceiptShots.TRANSFER_KIND
           }
           if (onSave(result, images, staleShots)) {
@@ -498,23 +535,33 @@ fun CardEditorScreen(
       BoxWithConstraints(Modifier.fillMaxSize()) {
       val horizontalPairs = maxWidth - (EditorListPadding + RateSegmentPadding) * 2 >= MinimumFieldPairWidth
       Column(Modifier.fillMaxSize()) {
-        val editorScroll = rememberLazyListState(
-            initialFirstVisibleItemIndex = if (addPurchaseFor != null && !cash && !manualOn) {
-                // После общего блока, пополнения и заголовка идут чеки, новый черновик — последний.
-                3 + card.purchases.size
-            } else 0,
-        )
-        val invalidPurchase = purchases.indexOfFirst { pairInvalid(it.paid, it.price) }
-        val showReceipts = !manualOn || showErrors && (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal))
-        fun revealInvalidReceipt() {
-            val key = if (!cash && invalidPurchase >= 0) "purchase-${purchases[invalidPurchase].key}" else "funding"
-            scope.launch {
-                androidx.compose.runtime.withFrameNanos { }
-                val index = editorScroll.layoutInfo.let { layout ->
-                    layout.visibleItemsInfo.firstOrNull { it.key == key }?.index
-                } ?: if (key == "funding") 1 else 3 + invalidPurchase
-                if (index < editorScroll.layoutInfo.totalItemsCount) editorScroll.scrollToItem(index)
+        val editorScroll = rememberLazyListState()
+        var scrollTarget by rememberSaveable(card.id) {
+            mutableStateOf(addPurchaseFor?.let { "purchase-${card.purchases.size}" })
+        }
+        val invalidPurchase = if (showErrors && !cash) invalidPurchaseIndex else -1
+        val showReceipts = !manualOn || scrollTarget?.startsWith("purchase-") == true || addPurchaseFor != null ||
+            showErrors && (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal))
+        val rowKeys = if (scrollTarget != null) buildList {
+            add("main")
+            add("funding")
+            if (!cash && showReceipts) {
+                add("purchases")
+                purchases.forEach { add("purchase-${it.key}") }
             }
+            add("rate")
+        } else emptyList()
+        LaunchedEffect(scrollTarget, rowKeys) {
+            val index = rowKeys.indexOf(scrollTarget)
+            if (index >= 0) {
+                androidx.compose.runtime.snapshotFlow { editorScroll.layoutInfo.totalItemsCount }
+                    .first { it == rowKeys.size }
+                editorScroll.scrollToItem(index)
+                scrollTarget = null
+            }
+        }
+        fun revealInvalidReceipt(purchaseIndex: Int) {
+            scrollTarget = if (purchaseIndex >= 0) "purchase-${purchases[purchaseIndex].key}" else "funding"
         }
         ScreenBar(
             onBack = { back() },
@@ -550,10 +597,14 @@ fun CardEditorScreen(
         fun addPurchase() {
             val used = purchases.map { it.spend }.toSet()
             val first = if (spend !in used) spend else Currency.POPULAR.firstOrNull { it !in used } ?: spend
-            purchases.add(PurchaseDraft(nextKey++, first, "", "", LocalDate.now()))
+            val entry = PurchaseDraft(nextKey++, first, "", "", LocalDate.now())
+            purchases.add(entry)
+            scrollTarget = "purchase-${entry.key}"
         }
         // Черновик из полей и его курс — для предпросмотра сверху и итога ниже.
-        val draft by remember(card, spend, home, kind, defaultName, funding, official, cards) { derivedStateOf { build() } }
+        val draft by remember(card, rateSpend, home, kind, funding, manualUnit, official, cards) {
+            derivedStateOf(structuralEqualityPolicy()) { build() }
+        }
         val previewSpend = rateSpend
         val travelQuote = remember(draft, rateSpend, home, official, unionPay, cards, ratesHistory) {
             RateEngine.quote(draft, rateSpend, home, official, unionPay, cards, ratesHistory)
@@ -566,7 +617,7 @@ fun CardEditorScreen(
         val q = travelQuote
         val amountInPreview = if (previewSpend == spend) previewAmount else PREVIEW_AMOUNT
         val preview = EditorCardPreview(
-            draft, q, previewSpend, previewHome,
+            draft.copy(name = name.trim().ifEmpty { defaultName }), q, previewSpend, previewHome,
             q?.let { Numbers.total(amountInPreview.multiply(it.homePerUnit, MC), rounding, previewHome.digits.coerceAtLeast(2)) },
             needsReceipt = official?.cross(previewSpend, previewHome) == null,
         )
@@ -574,6 +625,14 @@ fun CardEditorScreen(
             state = editorScroll,
             modifier = Modifier.weight(1f).fillMaxWidth()
                 .pointerInput(Unit) { detectTapGestures(onTap = { focus.clearFocus() }) }
+                .then(if (pendingSave == null && !deleting) Modifier else Modifier
+                    .clearAndSetSemantics { }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                .changes.forEach { it.consume() }
+                        }
+                    })
                 .finishCascadeOnTouch(cascade)
                 .fadingEdges(editorScroll, edge = 0.dp, bottomEdge = 32.dp),
             contentPadding = PaddingValues(start = EditorListPadding, end = EditorListPadding, bottom = 12.dp),
@@ -586,7 +645,7 @@ fun CardEditorScreen(
                 active = !coveredByCamera && previewVisible && !isClosing && !cardPicker && !confirmExit && !confirmDelete && morph?.flying != true,
             )
             if (morph != null && !saveReduce) {
-                SideEffect { morph.card = { textAlpha -> PreviewCard(preview, reflectionTilt, textAlpha) } }
+                SideEffect { morph.card = { PreviewCard(preview, reflectionTilt) } }
                 DisposableEffect(morph) {
                     onDispose {
                         morph.target = null
@@ -605,9 +664,7 @@ fun CardEditorScreen(
                         val bounds = it.boundsInWindow()
                         previewVisible = !bounds.isEmpty
                         if (morph != null && !saveReduce) {
-                            morph.target = it.cardFlightBounds().takeUnless { target ->
-                                target.isEmpty || morph.settled && bounds.isEmpty
-                            }
+                            morph.target = visibleFlightBounds(it.cardFlightBounds(), it.boundsInRoot())
                         }
                     }.graphicsLayer { if (morph?.flying == true && !saveReduce) alpha = 0f },
                 ) {
@@ -910,7 +967,11 @@ fun CardEditorScreen(
                                 trimHistory()
                                 val source = fromCard
                                 funding.replace(null, sentCurrency)
-                                if (cash && atm) funding.fromCard.value = source
+                                if (cash && atm) {
+                                    val liveSource = atmSources.firstOrNull { it.id == source } ?: atmSources.firstOrNull()
+                                    funding.fromCard.value = liveSource?.id
+                                    liveSource?.let { funding.sentCurrency.value = it.currency }
+                                }
                                 if (!cash) stagedShots.remove(ReceiptShots.TRANSFER_KIND)
                             },
                         )
@@ -1026,7 +1087,10 @@ fun CardEditorScreen(
                     if (invalid()) {
                         showErrors = true
                         if (cash && invalid(if (atm) regular else withdrawal) && !invalid(funding)) atm = !atm
-                        if (invalidPurchase >= 0 || invalid(regular) || cash && invalid(withdrawal)) revealInvalidReceipt()
+                        val purchaseIndex = if (cash) -1 else invalidPurchaseIndex
+                        if (purchaseIndex >= 0 || invalid(regular) || cash && invalid(withdrawal)) {
+                            revealInvalidReceipt(purchaseIndex)
+                        }
                         haptics.play(Haptic.REJECT)
                     } else {
                         focus.clearFocus(force = true)
@@ -1039,7 +1103,7 @@ fun CardEditorScreen(
       }
     }
     bankReview?.let { review ->
-        BankReviewDialog(review, official, allowPurchase = !cash,
+        BankReviewDialog(review, official, allowPurchase = !cash, retainOriginal = pro,
             onDismiss = { bankReview = null },
             onApply = { receipt, date ->
                 when (receipt) {
@@ -1049,24 +1113,27 @@ fun CardEditorScreen(
                                 Numbers.parse(it.paid)?.compareTo(receipt.paid) == 0 &&
                                 Numbers.parse(it.price)?.compareTo(receipt.price) == 0
                         }
-                        if (existing == null) {
-                            purchases.add(PurchaseDraft(nextKey++, receipt.spend, field(receipt.paid), field(receipt.price), date))
-                        }
-                        if (pro && review.uri != null && build().purchaseFor(receipt.spend)?.date == date) {
+                        val imported = existing ?: PurchaseDraft(nextKey++, receipt.spend, field(receipt.paid), field(receipt.price), date)
+                            .also(purchases::add)
+                        if (pro && review.uri != null && build().purchaseFor(receipt.spend)?.receiptId == imported.receiptId) {
                             stagedShots[ReceiptShots.purchaseKind(receipt.spend.code)] =
-                                StagedReceiptImage(review.uri, receipt, review.cardCurrency, date)
+                                StagedReceiptImage(review.uri, receipt, review.cardCurrency, date, imported.receiptId)
                         }
                     }
                     is ScannedReceipt.Transfer -> {
                         val imported = TransferReceipt(receipt.sent, receipt.sentCurrency, receipt.got, date)
                         val current = fundingReceipt(regular, fromAtm = false)
+                        fun TransferReceipt.isSameImport() = this.sent.compareTo(imported.sent) == 0 &&
+                            this.sentCurrency == imported.sentCurrency && this.got.compareTo(imported.got) == 0 && this.date == date
+                        val match = current?.takeIf { it.isSameImport() }
+                        val next = match ?: imported.copy(receiptId = java.util.UUID.randomUUID().toString())
                         if (current != null && date.isBefore(current.date)) {
-                            if (imported !in history) history.add(0, imported)
+                            if (history.none { it.fromCard == null && it.isSameImport() }) history.add(0, next)
                         } else {
-                            if (current != null && current != imported) history.add(0, current)
-                            regular.replace(imported, home)
+                            if (current != null && match == null) history.add(0, current)
+                            regular.replace(next, home, displayBought(next))
                             if (pro && review.uri != null) stagedShots[ReceiptShots.TRANSFER_KIND] =
-                                StagedReceiptImage(review.uri, receipt, review.cardCurrency, date)
+                                StagedReceiptImage(review.uri, receipt, review.cardCurrency, date, next.receiptId)
                         }
                         trimHistory()
                         transferOpen = true
@@ -1151,6 +1218,7 @@ private class FundingDraft(
     defaultCurrency: Currency,
     boughtAt: String = "",
     defaultCard: String? = null,
+    legacyId: String? = null,
 ) {
     val sent = mutableStateOf(receipt?.sent?.let(::field).orEmpty())
     val got = mutableStateOf(receipt?.got?.let(::field).orEmpty())
@@ -1158,10 +1226,12 @@ private class FundingDraft(
     val fromCard = mutableStateOf(receipt?.fromCard ?: defaultCard)
     val boughtAt = mutableStateOf(boughtAt)
     val original = mutableStateOf(receipt)
+    val receiptId = mutableStateOf(receipt?.receiptId ?: legacyId ?: java.util.UUID.randomUUID().toString())
     val hasAmounts: Boolean get() = sent.value.isNotBlank() || got.value.isNotBlank()
 
     fun replace(receipt: TransferReceipt?, currency: Currency, bought: String = "") {
         original.value = receipt
+        receiptId.value = receipt?.receiptId ?: java.util.UUID.randomUUID().toString()
         sent.value = receipt?.sent?.let(::field).orEmpty()
         got.value = receipt?.got?.let(::field).orEmpty()
         sentCurrency.value = receipt?.sentCurrency ?: currency
@@ -1200,7 +1270,7 @@ private fun EditorRateSegment(
 private val fundingDraftSaver = listSaver<FundingDraft, String>(
     save = { draft ->
         listOf(draft.sent.value, draft.got.value, draft.sentCurrency.value.code, draft.fromCard.value.orEmpty(),
-            draft.boughtAt.value, draft.original.value?.let(WalletCodec::encodeTransfer).orEmpty())
+            draft.boughtAt.value, draft.original.value?.let(WalletCodec::encodeTransfer).orEmpty(), draft.receiptId.value)
     },
     restore = { fields ->
         val currency = Currency.byCode(fields[2]) ?: Currency.RUB
@@ -1209,6 +1279,7 @@ private val fundingDraftSaver = listSaver<FundingDraft, String>(
             got.value = fields[1]
             sentCurrency.value = currency
             fromCard.value = fields[3].ifEmpty { null }
+            fields.getOrNull(6)?.let { receiptId.value = it }
         }
     },
 )
@@ -1218,17 +1289,49 @@ private val transferDraftsSaver = listSaver<SnapshotStateList<TransferReceipt>, 
     restore = { list -> list.mapNotNull(WalletCodec::decodeTransfer).toMutableStateList() },
 )
 
-private val purchaseDraftsSaver = listSaver<SnapshotStateList<PurchaseDraft>, String>(
-    save = { list -> list.flatMap { listOf(it.key.toString(), it.spend.code, it.paid, it.price, it.date.toString()) } },
-    restore = { list -> list.chunked(5).map { entry ->
-        PurchaseDraft(entry[0].toInt(), Currency.byCode(entry[1]) ?: Currency.RUB, entry[2], entry[3], LocalDate.parse(entry[4]))
-    }.toMutableStateList() },
+private fun encodePurchaseDraft(draft: PurchaseDraft): List<String> =
+    listOf(draft.key.toString(), draft.spend.code, draft.paid, draft.price, draft.date.toString(), draft.receiptId)
+
+private fun matchesPurchaseDraft(draft: PurchaseDraft, baseline: List<String>): Boolean =
+    draft.spend.code == baseline[1] && draft.paid == baseline[2] && draft.price == baseline[3] &&
+        draft.date.toString() == baseline[4] && draft.receiptId == baseline[5]
+
+private fun decodePurchaseDraft(entry: List<String>): PurchaseDraft =
+    PurchaseDraft(entry[0].toInt(), Currency.byCode(entry[1]) ?: Currency.RUB, entry[2], entry[3], LocalDate.parse(entry[4]), entry[5])
+
+private fun purchaseDraftsSaver(original: List<List<String>>) = listSaver<SnapshotStateList<PurchaseDraft>, String>(
+    save = { drafts ->
+        val present = HashSet<Int>(drafts.size)
+        val changed = ArrayList<String>()
+        for (draft in drafts) {
+            present += draft.key
+            val baseline = original.getOrNull(draft.key)
+            if (baseline == null || !matchesPurchaseDraft(draft, baseline)) changed.addAll(encodePurchaseDraft(draft))
+        }
+        val removed = original.indices.filterNot(present::contains)
+        listOf("removed:" + removed.joinToString(",")) + changed
+    },
+    restore = { data ->
+        val header = data.firstOrNull()
+        val restored = if (header?.startsWith("removed:") == true) {
+            val removed = header.removePrefix("removed:").split(',').mapNotNull(String::toIntOrNull).toSet()
+            val changed = data.drop(1).chunked(6).associateBy { it.first().toInt() }
+            val existing = original.mapIndexedNotNull { index, row -> if (index in removed) null else changed[index] ?: row }
+            existing + changed.filterKeys { it >= original.size }.values
+        } else {
+            data.chunked(5).filter { it.size == 5 }.map { row ->
+                row + (original.getOrNull(row[0].toInt())?.last() ?: java.util.UUID.randomUUID().toString())
+            }
+        }
+        restored.map(::decodePurchaseDraft).toMutableStateList()
+    },
 )
 
-private val bankCardSaver = Saver<BankCard, String>(
-    save = { WalletCodec.encode(Wallet(cards = listOf(it))) },
-    restore = { WalletCodec.decode(it)?.cards?.singleOrNull() },
-)
+private fun fingerprint(card: BankCard): String {
+    val properties = WalletCodec.encode(Wallet(cards = listOf(card))).lineSequence().drop(1).sorted().joinToString("\n")
+    return java.security.MessageDigest.getInstance("SHA-256").digest(properties.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+}
 
 private fun field(value: BigDecimal): String = Numbers.exactInput(value)
 
@@ -1252,12 +1355,12 @@ private data class EditorCardPreview(
 )
 
 @Composable
-private fun PreviewCard(preview: EditorCardPreview, tilt: State<Offset>, textAlpha: () -> Float = { 1f }) {
+private fun PreviewCard(preview: EditorCardPreview, tilt: State<Offset>) {
     BankCardView(
         card = preview.card, quote = preview.quote, spend = preview.spend, home = preview.home,
         sum = preview.sum, selected = true, best = null, onClick = {}, onLongClick = {},
         width = PREVIEW_WIDTH, height = PREVIEW_HEIGHT, needsReceipt = preview.needsReceipt,
-        flipOnChange = false, reflectionTilt = tilt, textAlpha = textAlpha,
+        flipOnChange = false, reflectionTilt = tilt, ringGap = 0.dp,
     )
 }
 

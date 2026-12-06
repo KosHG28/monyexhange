@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 
@@ -62,11 +63,15 @@ internal fun LayoutCoordinates.cardFlightBounds(): Rect =
 /**
  * Перелёт карты для [FullScreen]: из [origin] (мини-карта на главном) в место превью на экране настройки
  * ([target] — его сообщает сам экран). [progress] 0 — карта на главном, 1 — на месте. Пока летит, превью на экране
- * прячется ([flying]), а поверх всего рисуется [card] — та же карта; ей передаётся, насколько проявить надписи.
+ * прячется ([flying]), а поверх экрана миниатюра переходит в полноценное превью.
  */
-class CardMorph internal constructor(val origin: Rect, internal val cardId: String) {
+class CardMorph internal constructor(
+    val origin: Rect,
+    internal val cardId: String,
+    internal val thumbnail: @Composable () -> Unit,
+) {
     var target by mutableStateOf<Rect?>(null)
-    var card by mutableStateOf<(@Composable (textAlpha: () -> Float) -> Unit)?>(null)
+    var card by mutableStateOf<(@Composable () -> Unit)?>(null)
     internal val progress = Animatable(0f)
     internal var closing by mutableStateOf(false)
     internal var returnOrigin by mutableStateOf<Rect?>(null)
@@ -82,7 +87,7 @@ class CardMorph internal constructor(val origin: Rect, internal val cardId: Stri
     internal val contentAlpha: Float get() = ((progress.value - 0.3f) / 0.7f).coerceIn(0f, 1f)
 }
 
-/** Летящая карта поверх экрана: от мини-карты к превью, надписи проявляются во второй половине пути. */
+/** Обе стороны перелёта используют ту же разметку, что и на своих экранах. */
 @Composable
 internal fun CardMorphOverlay(morph: CardMorph) {
     val target = morph.movingTarget ?: morph.target ?: return
@@ -93,22 +98,43 @@ internal fun CardMorphOverlay(morph: CardMorph) {
         flight.flying = morph.cardId
         onDispose { if (flight.flying == morph.cardId) flight.flying = null }
     }
+    val origin = morph.returnOrigin ?: morph.origin
+    FlightLayer(target, origin, target, progress = { morph.progress.value }, opacity = {
+        (it / 0.35f).coerceIn(0f, 1f)
+    }, content = card)
+    FlightLayer(origin, origin, target, progress = { morph.progress.value }, opacity = {
+        1f - ((it - 0.20f) / 0.38f).coerceIn(0f, 1f)
+    }, content = morph.thumbnail)
+}
+
+@Composable
+private fun FlightLayer(
+    layout: Rect,
+    origin: Rect,
+    target: Rect,
+    progress: () -> Float,
+    opacity: (Float) -> Float,
+    content: @Composable () -> Unit,
+) {
     val density = LocalDensity.current
-    val o = morph.returnOrigin ?: morph.origin
+    val left = layout.left.roundToInt()
+    val top = layout.top.roundToInt()
     Box(
         Modifier
-            .absoluteOffset { IntOffset(target.left.roundToInt(), target.top.roundToInt()) }
-            .size(with(density) { target.width.toDp() }, with(density) { target.height.toDp() })
+            .absoluteOffset { IntOffset(left, top) }
+            .size(with(density) { layout.width.toDp() }, with(density) { layout.height.toDp() })
+            .clearAndSetSemantics { }
             .graphicsLayer {
-                val p = morph.progress.value.coerceIn(0f, 1f)
+                val p = progress().coerceIn(0f, 1f)
+                alpha = opacity(p)
                 transformOrigin = TransformOrigin(0f, 0f)
-                translationX = (o.left - target.left) * (1f - p)
-                translationY = (o.top - target.top) * (1f - p)
-                scaleX = lerp(o.width / target.width, 1f, p)
-                scaleY = lerp(o.height / target.height, 1f, p)
+                translationX = lerp(origin.left, target.left, p) - left
+                translationY = lerp(origin.top, target.top, p) - top
+                scaleX = lerp(origin.width, target.width, p) / layout.width
+                scaleY = lerp(origin.height, target.height, p) / layout.height
             },
     ) {
-        card { ((morph.progress.value - 0.45f) / 0.55f).coerceIn(0f, 1f) }
+        content()
     }
 }
 

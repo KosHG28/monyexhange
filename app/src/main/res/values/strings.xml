@@ -653,4 +653,6 @@
     <string name="purchase_date_description">Дата покупки: %1$s</string>
     <string name="purchase_date_today">Сегодня</string>
     <string name="purchase_date_yesterday">Вчера</string>
+    <string name="scan_attachment_failed">Не удалось сохранить копию. Распознанные суммы и дату можно перенести в чек.</string>
+    <string name="scan_future_date">Дата операции ещё не наступила. Проверьте год.</string>
 </resources>

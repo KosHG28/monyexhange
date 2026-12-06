@@ -14,6 +14,7 @@ import android.content.Context
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.telephony.TelephonyManager
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.BackHandler
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
@@ -51,6 +52,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -106,6 +112,7 @@ import app.dirhamrub.ui.guide.CountryGuideScreen
 import app.dirhamrub.ui.main.CountryOffer
 import app.dirhamrub.ui.main.MainScreen
 import app.dirhamrub.ui.main.MainViewModel
+import app.dirhamrub.ui.main.PayIcon
 import app.dirhamrub.ui.main.PurchaseAlertsSheet
 import app.dirhamrub.ui.main.placeOf
 import app.dirhamrub.ui.money.MoneyActions
@@ -137,13 +144,16 @@ private data class Editing(
 private val editingSaver = listSaver<Editing?, String>(
     save = { edit ->
         if (edit == null) emptyList() else listOf(
-            WalletCodec.encode(Wallet(cards = listOf(edit.card))), edit.isNew.toString(), edit.addPurchase?.code.orEmpty(),
+            (if (edit.isNew) WalletCodec.encode(Wallet(cards = listOf(edit.card))) else "id:${edit.card.id}"), edit.isNew.toString(), edit.addPurchase?.code.orEmpty(),
             edit.scan.toString(), edit.fromOnboarding.toString(), edit.onboardingAmount?.toPlainString().orEmpty(), edit.fromMain.toString(),
             edit.fromWallet.toString(),
         )
     },
     restore = { data ->
-        WalletCodec.decode(data[0])?.cards?.singleOrNull()?.let { card ->
+        val encoded = data.firstOrNull().orEmpty()
+        val saved = if (encoded.startsWith("id:")) BankCard(encoded.removePrefix("id:"), "", Currency.RUB, 0)
+            else WalletCodec.decode(encoded)?.cards?.singleOrNull()
+        saved?.let { card ->
             Editing(card, data[1].toBoolean(), Currency.byCode(data[2]), scan = data[3].toBoolean(),
                 fromOnboarding = data[4].toBoolean(), onboardingAmount = data[5].toBigDecimalOrNull(), fromMain = data.getOrNull(6).toBoolean(),
                 fromWallet = data.getOrNull(7).toBoolean())
@@ -173,6 +183,7 @@ fun DirhamApp(
     onScreenHandled: () -> Unit = {},
 ) {
     val state by vm.navigation.collectAsStateWithLifecycle()
+    ReportDrawnWhen { state.loaded }
     app.dirhamrub.diag.RecompositionProbe("Navigation")
     val ioScope = rememberCoroutineScope()
     var completionCard by remember { mutableStateOf<BankCard?>(null) }
@@ -196,6 +207,8 @@ fun DirhamApp(
     // Знакомство открыли повторно из настроек: валюту трат по стране сети уже не подставляем.
     var onboardingReshown by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable(stateSaver = editingSaver) { mutableStateOf<Editing?>(null) }
+    val editorExitCheck = remember { arrayOfNulls<() -> Boolean?>(1) }
+    var cameraPricesToConfirm by remember { mutableStateOf<Pair<List<BigDecimal>, Currency>?>(null) }
     var editorClosing by remember { mutableStateOf(false) }
     val cardFlight = remember { CardFlight() }
     var cameraOrigin by remember { mutableStateOf<Offset?>(null) }
@@ -229,11 +242,15 @@ fun DirhamApp(
     var countryRead by remember { mutableStateOf(false) }
     // Заодно курсы: старше 6 часов — скачиваем (если так в настройках).
     LifecycleResumeEffect(Unit) {
-        country = networkCountry(context)
-        countryRead = true
+        val lookup = ioScope.launch {
+            country = withContext(Dispatchers.IO) { networkCountry(context.applicationContext) }
+            countryRead = true
+        }
         vm.onResume()
-        // Уходим с экрана — дописываем последние нажатия, не дожидаясь задержки.
-        onPauseOrDispose { vm.flush() }
+        onPauseOrDispose {
+            lookup.cancel()
+            vm.flush()
+        }
     }
 
     if (!state.loaded) {
@@ -299,12 +316,12 @@ fun DirhamApp(
         navigation.currentState == navigation.targetState && !navigation.isRunning && incomingScreen == null
     val canShowLaunchAlert = canShowPurchaseSheet && state.purchaseAlertCheckComplete && !state.ratesLoading &&
         spendCode == launchSpend
-    LaunchedEffect(canShowLaunchAlert) {
-        if (canShowLaunchAlert && !launchPurchaseAlertShown) {
+    LaunchedEffect(canShowLaunchAlert, purchaseAlerts.isNotEmpty()) {
+        if (canShowLaunchAlert && purchaseAlerts.isNotEmpty() && !launchPurchaseAlertShown) {
             // Сначала размещаем калькулятор, затем открываем модальное окно.
             withFrameNanos { }
             launchPurchaseAlertShown = true
-            if (purchaseAlerts.isNotEmpty()) purchaseAlertSheetCurrency = spendCode
+            purchaseAlertSheetCurrency = spendCode
         }
     }
     navigation.animateFloat(transitionSpec = {
@@ -400,8 +417,11 @@ fun DirhamApp(
     val place = remember(state.wallet.spend, state.wallet.place, country) {
         placeOf(state.wallet.spend, state.wallet.place, country)
     }
+    val walletCards = rememberUpdatedState(state.wallet.cards)
     fun editFromCalculator(card: BankCard, addPurchase: Currency? = null) {
-        val morph = if (reduceWelcome) null else cardFlight.originOf(card.id)?.let { CardMorph(it, card.id) }
+        val morph = if (reduceWelcome || addPurchase != null) null else cardFlight.originOf(card.id)?.let {
+            CardMorph(it, card.id) { PayIcon(walletCards.value.firstOrNull { it.id == card.id } ?: card) }
+        }
         editing = Editing(card, isNew = false, fromMain = true, morph = morph, addPurchase = addPurchase)
     }
 
@@ -613,7 +633,7 @@ fun DirhamApp(
         LaunchedEffect(Unit) {
             val cutoff = System.currentTimeMillis()
             withContext(Dispatchers.IO) {
-                ReceiptShots.cleanup(context.applicationContext, vm.state.value.wallet.cards.map { it.id }.toSet(), cutoff)
+                vm.confirmedWalletIds()?.let { ReceiptShots.cleanup(context.applicationContext, it, cutoff) }
             }
         }
     }
@@ -622,8 +642,14 @@ fun DirhamApp(
     } // CompositionLocalProvider
     } // Transition input and semantics
     } // AnimatedContent
-    editing?.let { e ->
-      key(e.card.id) {
+    editing?.let { route ->
+      val editable = remember(route) {
+            if (route.isNew) route.card else state.wallet.cards.firstOrNull { it.id == route.card.id }
+      }
+      if (editable == null) {
+          LaunchedEffect(route) { editing = null }
+      } else key(route.card.id) {
+        val e = route.copy(card = editable)
         val editorState by vm.state.collectAsStateWithLifecycle()
         val editorSpend = rememberSaveable { state.wallet.spend }
         val editorHome = rememberSaveable { state.wallet.home }
@@ -638,10 +664,10 @@ fun DirhamApp(
             cards = state.wallet.cards,
             onSave = { card, images, staleShots ->
                 val app = context.applicationContext
-                if (!ReceiptShots.prepare(app, card, images)) false else {
+                if (!ReceiptShots.prepare(app, card, images, e.card, staleShots)) false else {
                     val saved = if (e.fromOnboarding) {
                         completionCard = null
-                        finishOnboarding(card, e.onboardingAmount ?: card.purchaseFor(editorSpend)?.price)
+                        finishOnboarding(card, card.purchaseFor(editorSpend)?.price ?: e.onboardingAmount)
                     } else vm.saveCard(card)
                     if (saved && (images.isNotEmpty() || staleShots.isNotEmpty())) {
                         ReceiptShots.prune(app, card, images.keys + staleShots)
@@ -667,8 +693,21 @@ fun DirhamApp(
             pro = state.settings.pro,
             startScan = e.scan,
             coveredByCamera = cameraFromTile,
+            registerExitCheck = { editorExitCheck[0] = it },
         )
       }
+    }
+    fun useTilePrices(prices: List<BigDecimal>, currency: Currency) {
+        sendPrices(prices, currency)
+        editing = null
+        editorClosing = false
+        settingsOpen = false
+        moneyOpen = false
+        currenciesOpen = false
+        guideOpen = false
+        cardStyleOpen = false
+        proOpen = false
+        cameraFromTile = false
     }
     if (cameraFromTile) {
         LaunchedEffect(Unit) { vm.markCameraUsed() }
@@ -693,20 +732,33 @@ fun DirhamApp(
                 onEmbeddedChange = vm::setCameraEmbedded,
                 onSelectCard = vm::selectCard,
                 onToCalculator = { prices, currency ->
-                    sendPrices(prices, currency)
-                    editing = null
-                    editorClosing = false
-                    settingsOpen = false
-                    moneyOpen = false
-                    currenciesOpen = false
-                    guideOpen = false
-                    cardStyleOpen = false
-                    proOpen = false
-                    cameraFromTile = false
+                    if (editing == null) useTilePrices(prices, currency)
+                    else when (editorExitCheck[0]?.invoke()) {
+                        false -> useTilePrices(prices, currency)
+                        true -> cameraPricesToConfirm = prices to currency
+                        null -> Unit
+                    }
                 },
                 onBack = { cameraFromTile = false },
             )
         }
+    }
+    cameraPricesToConfirm?.let { (prices, currency) ->
+        AlertDialog(
+            onDismissRequest = { cameraPricesToConfirm = null },
+            text = { Text(stringResource(R.string.editor_exit_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    cameraPricesToConfirm = null
+                    useTilePrices(prices, currency)
+                }) {
+                    Text(stringResource(R.string.editor_exit))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cameraPricesToConfirm = null }) { Text(stringResource(R.string.editor_stay)) }
+            },
+        )
     }
     if (navigation.currentState != navigation.targetState || navigation.isRunning) {
         BackHandler { }

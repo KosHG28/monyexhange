@@ -188,7 +188,10 @@ fun OnboardingScreen(
             CountryScreen(
                 spend = spend,
                 home = home,
-                onSpend = onSpend,
+                onSpend = { currency, iso ->
+                    suggestionApplied = true
+                    onSpend(currency, iso)
+                },
                 onBack = { countryOpen = false },
                 recent = recent,
                 country = country,

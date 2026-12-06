@@ -52,17 +52,43 @@ import app.dirhamrub.ui.theme.AppTheme
 import java.time.LocalDate
 
 /** Черновик чека покупки в редакторе: поля — как набрал пользователь. */
-internal class PurchaseDraft(val key: Int, spend: Currency, paid: String, price: String, date: LocalDate) {
+internal class PurchaseDraft(
+    val key: Int,
+    spend: Currency,
+    paid: String,
+    price: String,
+    date: LocalDate,
+    val receiptId: String = java.util.UUID.randomUUID().toString(),
+) {
     var spend by mutableStateOf(spend)
     var paid by mutableStateOf(paid)
     var price by mutableStateOf(price)
     var date by mutableStateOf(date)
 
-    val receipt by derivedStateOf {
-        val paid = Numbers.parse(this.paid)?.takeIf { it.signum() > 0 }
-        val price = Numbers.parse(this.price)?.takeIf { it.signum() > 0 }
-        if (paid == null || price == null) null else PurchaseReceipt(this.spend, paid, price, this.date)
+    private val parsed by derivedStateOf {
+        val paidAmount = Numbers.parse(this.paid)?.takeIf { it.signum() > 0 }
+        val priceAmount = Numbers.parse(this.price)?.takeIf { it.signum() > 0 }
+        val receipt = if (paidAmount != null && priceAmount != null) {
+            PurchaseReceipt(this.spend, paidAmount, priceAmount, this.date, receiptId)
+        } else null
+        val invalid = paidAmount == null && this.paid.isNotBlank() || priceAmount == null && this.price.isNotBlank() ||
+            (paidAmount != null) != (priceAmount != null)
+        ParsedPurchase(receipt, invalid)
     }
+
+    val receipt: PurchaseReceipt? get() = parsed.receipt
+    val hasInvalidAmounts: Boolean get() = parsed.invalid
+
+    fun receiptFor(original: PurchaseReceipt?): PurchaseReceipt? {
+        val result = receipt ?: return null
+        val unchanged = original?.takeIf {
+            it.spend == result.spend && it.date == result.date &&
+                it.paid.compareTo(result.paid) == 0 && it.price.compareTo(result.price) == 0
+        } ?: return result
+        return if (unchanged.receiptId == receiptId) unchanged else unchanged.copy(receiptId = receiptId)
+    }
+
+    private data class ParsedPurchase(val receipt: PurchaseReceipt?, val invalid: Boolean)
 }
 
 @Composable

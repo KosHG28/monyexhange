@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -28,6 +29,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.dirhamrub.ui.theme.Haptic
+import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import app.dirhamrub.ui.theme.rememberHaptics
 import kotlinx.coroutines.flow.collectLatest
@@ -35,7 +37,19 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal class PaymentDrag(private val initial: List<String>) {
+internal class PaymentDrag(initial: List<String>) {
+    private var initial = initial
+
+    fun syncOrder(ids: List<String>) {
+        if (ids == initial) return
+        if (dragged != null) {
+            if (ids.size == initial.size && ids.toSet() == initial.toSet()) return
+            cancel()
+        }
+        initial = ids
+        order = ids
+    }
+
     private val bounds = mutableStateMapOf<String, Rect>()
     private var slots = emptyList<Float>()
     private var centerY by mutableFloatStateOf(0f)
@@ -121,6 +135,7 @@ internal suspend fun autoScrollDrag(
     scroll: ScrollableState,
     pixelsPerSecond: Float,
     edgeFraction: () -> Float,
+    onActive: (Boolean) -> Unit = {},
     onScroll: (Float) -> Unit,
 ) {
     fun scrollFraction(): Float {
@@ -134,15 +149,20 @@ internal suspend fun autoScrollDrag(
 
     snapshotFlow { scrollFraction() != 0f }.collectLatest { atScrollableEdge ->
         if (!atScrollableEdge) return@collectLatest
-        var previous = withFrameNanos { it }
-        while (scrollFraction() != 0f) {
-            val now = withFrameNanos { it }
-            val delta = frameScrollDistance(previous, now, pixelsPerSecond) * scrollFraction()
-            previous = now
-            if (delta != 0f) {
-                val consumed = scroll.dispatchRawDelta(delta)
-                if (consumed != 0f) onScroll(consumed)
+        onActive(true)
+        try {
+            var previous = withFrameNanos { it }
+            while (scrollFraction() != 0f) {
+                val now = withFrameNanos { it }
+                val delta = frameScrollDistance(previous, now, pixelsPerSecond) * scrollFraction()
+                previous = now
+                if (delta != 0f) {
+                    val consumed = scroll.dispatchRawDelta(delta)
+                    if (consumed != 0f) onScroll(consumed)
+                }
             }
+        } finally {
+            onActive(false)
         }
     }
 }
@@ -163,10 +183,12 @@ internal fun Modifier.paymentDragGesture(
     val density = LocalDensity.current
     val edge = with(density) { 34.dp.toPx() }
     val speed = with(density) { 420.dp.toPx() }
+    var autoScrolling by remember(drag, scroll) { mutableStateOf(false) }
+    HighFrameRate(!reduce && autoScrolling)
     LaunchedEffect(drag, scroll, edge, speed) {
         autoScrollDrag(scroll, speed, edgeFraction = {
             if (drag.dragged == null || drag.settling) 0f else drag.edgeScroll(edge, 1f)
-        }, onScroll = drag::dragBy)
+        }, onActive = { autoScrolling = it }, onScroll = drag::dragBy)
     }
     return this.onGloballyPositioned {
         val full = it.boundsInWindow(clipBounds = false)

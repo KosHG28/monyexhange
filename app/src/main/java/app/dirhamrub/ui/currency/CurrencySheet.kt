@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -71,6 +72,7 @@ import app.dirhamrub.ui.components.ScreenBar
 import app.dirhamrub.ui.components.fadingHorizontalEdges
 import app.dirhamrub.ui.components.rateLabel
 import app.dirhamrub.domain.wallet.Countries
+import app.dirhamrub.domain.wallet.Country
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.CurrencySearch
 import app.dirhamrub.domain.wallet.OfficialRates
@@ -140,6 +142,11 @@ fun CurrencyScreen(
                 unionPay = stringResource(R.string.currency_unionpay),
                 homeHint = stringResource(R.string.currency_sheet_home_hint) + ". " + stringResource(R.string.currency_home_only_cbr),
             )
+            val countries = if (homeTab) null else rememberCountrySearch(query)
+            val allowed = if (homeTab) remember(official) { homeOrder.filter { cbrPublishes(it, official) } } else emptyList()
+            val foundHome = if (homeTab) remember(query, allowed) {
+                if (query.isBlank()) null else CurrencySearch.currencies(query, allowed)
+            } else null
             val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,
@@ -151,9 +158,9 @@ fun CurrencyScreen(
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 if (homeTab && onHome != null) {
-                    homeItems(query, home, official, cascade, texts, onHome)
+                    homeItems(foundHome, allowed, home, cascade, texts, onHome)
                 } else {
-                    spendItems(query, spend, home, recent, country, null, official, cascade, texts) { c, _ ->
+                    spendItems(countries, spend, home, recent, country, null, official, cascade, texts) { c, _ ->
                         onSpend(c)
                         close()
                     }
@@ -245,6 +252,7 @@ fun CountryScreen(
             unionPay = stringResource(R.string.currency_unionpay),
             homeHint = "",
         )
+        val found = rememberCountrySearch(query)
         val listState = rememberLazyListState()
         LazyColumn(
             state = listState,
@@ -255,7 +263,7 @@ fun CountryScreen(
                 .fadingEdges(listState),
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
-            spendItems(query, spend, home, recent, country, selectedPlaceIso, official, cascade, texts) { c, iso ->
+            spendItems(found, spend, home, recent, country, selectedPlaceIso, official, cascade, texts) { c, iso ->
                 if (!closing) {
                     onSpend(c, iso)
                     closeAfterKeyboard()
@@ -291,7 +299,7 @@ fun CurrencyPickerScreen(
         ) {
             SearchField(query, { query = it }, stringResource(R.string.currency_search_currency))
             val nothing = stringResource(R.string.currency_nothing)
-            val found = CurrencySearch.currencies(query, options)
+            val found = remember(query, options) { CurrencySearch.currencies(query, options) }
             val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,
@@ -331,8 +339,18 @@ private class SheetTexts(
     val homeHint: String,
 )
 
+private val countriesByRegion by lazy { Countries.all.groupBy { it.region } }
+
+private val homeOrder by lazy {
+    Currency.entries.sortedWith(compareBy<Currency> { it != Currency.RUB }.thenBy { it.nameRu })
+}
+
+@Composable
+private fun rememberCountrySearch(query: String): List<Country>? =
+    remember(query) { if (query.isBlank()) null else CurrencySearch.countries(query) }
+
 private fun LazyListScope.spendItems(
-    query: String,
+    found: List<Country>?,
     spend: Currency,
     home: Currency,
     recent: List<Currency>,
@@ -344,8 +362,7 @@ private fun LazyListScope.spendItems(
     onPick: (Currency, String?) -> Unit,
 ) {
     val selectedIso = Countries.placeFor(spend, selectedPlaceIso, country)?.iso
-    if (query.isNotBlank()) {
-        val found = CurrencySearch.countries(query)
+    if (found != null) {
         item(key = "found") { Section(texts.found.format(found.size)) }
         if (found.isEmpty()) item(key = "nothing") { Note(texts.nothing) }
         items(found, key = { "f-" + it.iso }) { c -> CountryRow(c, c.iso == selectedIso, home, official, texts.noCbr, texts.unionPay) { onPick(c.currency, c.iso) } }
@@ -371,34 +388,28 @@ private fun LazyListScope.spendItems(
             RecentCurrencies(last, spend) { onPick(it, null) }
         }
     }
-    val byRegion = Countries.all.groupBy { it.region }
     for (region in Region.entries) {
-        val list = byRegion[region] ?: continue
+        val list = countriesByRegion[region] ?: continue
         val h = index++
         item(key = "r-" + region.name) { RegionHeader(region.title, Modifier.cascade(cascade, h)) }
-        for (c in list) {
-            val r = index++
-            item(key = "c-" + c.iso) {
-                CountryRow(c, c.iso == selectedIso, home, official, texts.noCbr, texts.unionPay, Modifier.cascade(cascade, r)) { onPick(c.currency, c.iso) }
-            }
+        val start = index
+        itemsIndexed(list, key = { _, c -> "c-" + c.iso }) { row, c ->
+            CountryRow(c, c.iso == selectedIso, home, official, texts.noCbr, texts.unionPay,
+                Modifier.cascade(cascade, start + row)) { onPick(c.currency, c.iso) }
         }
+        index += list.size
     }
 }
 
 private fun LazyListScope.homeItems(
-    query: String,
+    found: List<Currency>?,
+    allowed: List<Currency>,
     home: Currency,
-    official: OfficialRates?,
     cascade: State<Float>,
     texts: SheetTexts,
     onPick: (Currency) -> Unit,
 ) {
-    // Итог — только в рубле и валютах с курсом ЦБ: иначе карты не с чем сравнить и нечем пересчитать.
-    val allowed = Currency.entries
-        .filter { cbrPublishes(it, official) }
-        .sortedWith(compareBy<Currency> { it != Currency.RUB }.thenBy { it.nameRu })
-    if (query.isNotBlank()) {
-        val found = CurrencySearch.currencies(query, allowed)
+    if (found != null) {
         item(key = "found") { Section(texts.found.format(found.size)) }
         if (found.isEmpty()) item(key = "nothing") { Note(texts.nothing) }
         items(found, key = { "f-" + it.code }) { c -> CurrencyRow(c, c == home) { onPick(c) } }
@@ -412,10 +423,8 @@ private fun LazyListScope.homeItems(
         }
     }
     item(key = "all") { Section(texts.all, Modifier.cascade(cascade, 2)) }
-    var index = 3
-    for (c in allowed) {
-        val i = index++
-        item(key = "h-" + c.code) { CurrencyRow(c, c == home, Modifier.cascade(cascade, i)) { onPick(c) } }
+    itemsIndexed(allowed, key = { _, c -> "h-" + c.code }) { index, c ->
+        CurrencyRow(c, c == home, Modifier.cascade(cascade, index + 3)) { onPick(c) }
     }
 }
 

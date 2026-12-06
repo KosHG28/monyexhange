@@ -64,6 +64,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -99,6 +100,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.dirhamrub.ui.theme.Haptic
 import app.dirhamrub.ui.theme.rememberHaptics
 import app.dirhamrub.R
+import app.dirhamrub.data.MlKitStartup
 import app.dirhamrub.domain.Numbers
 import app.dirhamrub.domain.wallet.Wallet
 import app.dirhamrub.domain.wallet.WalletQuote
@@ -240,6 +242,20 @@ private fun CameraContent(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
+
+    val initialization by produceState<Result<Unit>?>(null, context.applicationContext) {
+        value = withContext(Dispatchers.IO) { runCatching { MlKitStartup.initialize(context) } }
+    }
+    val ready = initialization
+    if (ready == null) {
+        Box(Modifier.fillMaxSize().background(Color.Black))
+        return
+    }
+    ready.exceptionOrNull()?.let { error ->
+        LaunchedEffect(error) { Log.e(TAG, "Распознавание текста не запустилось", error) }
+        CameraError(error, onBack)
+        return
+    }
 
     val mainTypeface = remember { ResourcesCompat.getFont(context, R.font.inter_tight_semibold) }
     val metrics = remember(density) {

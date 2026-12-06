@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import app.dirhamrub.data.NetworkRateSources
 import app.dirhamrub.data.RateSources
+import app.dirhamrub.data.StoredState
 import app.dirhamrub.data.recoverable
 import app.dirhamrub.data.CbrClient
 import app.dirhamrub.data.GuideClient
@@ -59,7 +60,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -199,10 +199,14 @@ class MainViewModel(
     val settings = _state.map { it.settings }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, _state.value.settings)
     internal val widgetUpdates = repository.widgetUpdates
+    internal suspend fun confirmedWalletIds() = repository.confirmedWalletIds()
     private val _storageErrors = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val storageErrors = _storageErrors.asSharedFlow()
     private val sessionWrites = Mutex()
+    private val settingsWrites = Mutex()
+    private var persistedSettings = AppSettings()
     private var localGuideJob: Job? = null
+    private var marketRestored = false
     private val historyLoading = HashSet<LocalDate>()
     private val historyWrites = Mutex()
     private val archiveRequests = HashMap<LocalDate, Deferred<OfficialRates?>>()
@@ -211,68 +215,72 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            val stored = repository.load()
-            _state.value = MainUiState(
-                loaded = true,
-                // С переделки «конвертер» выбор по умолчанию — лучший способ: старый «выбранный» сбрасываем один раз.
-                wallet = stored.wallet,
-                official = stored.official,
-                officialWeekAgo = stored.officialWeekAgo,
-                // Ввод — только в валюте трат или в итоговой (поля «цена» и «стоит вам»); валюты карты больше нет.
-                active = stored.active,
-                expression = stored.expression,
-                inputSnapshot = stored.inputSnapshot,
-                pendingConversion = stored.pendingConversion,
-                countryHandled = stored.countryHandled,
-                // Знакомство — только для нового пользователя: у перешедших со старых версий карты уже есть.
-                onboardingDone = stored.onboardingDone || stored.wallet.cards.isNotEmpty(),
-                cameraEmbedded = stored.cameraEmbedded,
-                ratesHistory = stored.ratesHistory,
-                cameraUsed = stored.cameraUsed,
-                tileOffered = stored.tileOffered,
-                unionPay = stored.unionPay,
-                previousUnionPay = stored.previousUnionPay,
-                unionPayWeekAgo = stored.unionPayWeekAgo,
-                settings = stored.settings,
-                officialFetchedAt = stored.officialFetchedAt,
-                officialSource = stored.officialSource,
-                unionPayFetchedAt = stored.unionPayFetchedAt,
-            ).migrateCardInput().let { restored ->
-                val wallet = if (stored.selectionAuto) restored.wallet else restored.wallet.copy(selectedId = null)
-                restored.copy(wallet = wallet).resolvePendingConversion()
-            }
-            // Карты и чеки пишем сразу: сохранил карту и тут же закрыл приложение — она не пропадёт.
-            // Изменения, не касающиеся кошелька (курсы загружаются, настройки), запись не вызывают.
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                _state.map { it.wallet }.distinctUntilChanged().drop(1).collect {
-                    sessionWrites.withLock { writeSession(_state.value) }
+            val stored = repository.load {
+                withContext(Dispatchers.Main.immediate) {
+                    startSession(MainUiState(loaded = true, onboardingDone = false, tileOffered = false))
                 }
             }
-            // Набираемую сумму — не чаще раза в 300 мс: collectLatest отменяет отложенную запись при новом нажатии.
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                _state.map { listOf(it.active, it.expression, it.inputSnapshot, it.pendingConversion) }
-                    .distinctUntilChanged().drop(1).collectLatest {
-                        delay(SAVE_DELAY_MS)
-                        sessionWrites.withLock {
-                            val latest = _state.value
-                            if (!tryStorage { repository.saveInput(latest.active, latest.expression, latest.inputSnapshot, latest.pendingConversion) }) {
-                                _storageErrors.tryEmit(Unit)
-                            }
-                        }
-                    }
+            if (_state.value.loaded) {
+                val emptyMarket = MainUiState()
+                if (emptyMarket.withStoredMarket(stored) != emptyMarket) {
+                    publishMarket { it.withStoredMarket(stored) }
+                }
+            } else {
+                persistedSettings = stored.settings
+                val session = MainUiState(
+                    loaded = true,
+                    wallet = stored.wallet,
+                    active = stored.active,
+                    expression = stored.expression,
+                    inputSnapshot = stored.inputSnapshot,
+                    pendingConversion = stored.pendingConversion,
+                    countryHandled = stored.countryHandled,
+                    onboardingDone = stored.onboardingDone || stored.wallet.cards.isNotEmpty(),
+                    cameraEmbedded = stored.cameraEmbedded,
+                    cameraUsed = stored.cameraUsed,
+                    tileOffered = stored.tileOffered,
+                    settings = stored.settings,
+                ).withStoredMarket(stored).migrateCardInput().let { restored ->
+                    val wallet = if (stored.selectionAuto) restored.wallet else restored.wallet.copy(selectedId = null)
+                    restored.copy(wallet = wallet).resolvePendingConversion()
+                }
+                startSession(session)
             }
+            marketRestored = true
             // Справочник не задерживает готовый калькулятор; завершение меняет только guides.
             localGuideJob = viewModelScope.launch {
                 val guides = loadGuides(stored.guideText)
                 _state.update { it.withLoadedGuides(guides) }
             }
             if (!tryStorage {
-                    if (stored.active == Line.CARD) {
-                        sessionWrites.withLock { writeSession(_state.value, selectionAuto = true) }
-                    } else if (!stored.selectionAuto) repository.markSelectionAuto(_state.value.wallet)
-                    repository.dropLegacy()
+                    if (stored.active == Line.CARD || !stored.selectionAuto && stored.wallet.selectedId != null) {
+                        sessionWrites.withLock { writeSession(_state.value) }
+                    }
+                    if (stored.hasLegacyExchangers) repository.dropLegacy()
                 }) _storageErrors.tryEmit(Unit)
             refresh(Trigger.LAUNCH)
+        }
+    }
+
+    private fun startSession(state: MainUiState) {
+        _state.value = state
+        // Start observing the visible wallet before input can change it.
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            _state.map { it.wallet }.distinctUntilChanged().drop(1).collect {
+                sessionWrites.withLock { writeSession(_state.value) }
+            }
+        }
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            _state.map { listOf(it.active, it.expression, it.inputSnapshot, it.pendingConversion) }
+                .distinctUntilChanged().drop(1).collectLatest {
+                    delay(SAVE_DELAY_MS)
+                    sessionWrites.withLock {
+                        val latest = _state.value
+                        if (!tryStorage { repository.saveInput(latest.active, latest.expression, latest.inputSnapshot, latest.pendingConversion) }) {
+                            _storageErrors.tryEmit(Unit)
+                        }
+                    }
+                }
         }
     }
 
@@ -296,9 +304,9 @@ class MainViewModel(
         false
     }
 
-    private suspend fun writeSession(latest: MainUiState, notify: Boolean = true, selectionAuto: Boolean? = null): Boolean {
+    private suspend fun writeSession(latest: MainUiState, notify: Boolean = true): Boolean {
         val saved = tryStorage {
-            repository.saveSession(latest.wallet, latest.active, latest.expression, latest.inputSnapshot, latest.pendingConversion, latest.onboardingDone, selectionAuto)
+            repository.saveSession(latest.wallet, latest.active, latest.expression, latest.inputSnapshot, latest.pendingConversion, latest.onboardingDone, selectionAuto = true)
         }
         if (!saved && notify) _storageErrors.tryEmit(Unit)
         return saved
@@ -405,7 +413,7 @@ class MainViewModel(
     fun handleCountry(iso: String, accept: Currency?) {
         if (accept != null) setSpend(accept, iso)
         _state.update { it.copy(countryHandled = iso) }
-        viewModelScope.launch { repository.saveCountryHandled(iso) }
+        savePreference { repository.saveCountryHandled(iso) }
     }
 
     suspend fun saveCard(card: BankCard): Boolean = commitWallet { s ->
@@ -451,14 +459,18 @@ class MainViewModel(
     private suspend fun publishMarket(change: (MainUiState) -> MainUiState) {
         while (true) {
             val before = _state.value
-            val prepared = withContext(calculationDispatcher) { change(before).resolvePendingConversion() }
+            val prepared = withContext(calculationDispatcher) {
+                val changed = change(before).resolvePendingConversion()
+                changed.quote
+                changed
+            }
             if (_state.compareAndSet(before, prepared)) return
         }
     }
 
     /** Вернулись в приложение: курсы старше 6 часов — скачиваем, если так в настройках. */
     fun onResume() {
-        if (_state.value.loaded) refresh(Trigger.RESUME)
+        if (marketRestored) refresh(Trigger.RESUME)
     }
 
     /** Курсы ЦБ и UnionPay — по настройке «Обновлять курсы» ([RatesPolicy]). */
@@ -478,6 +490,7 @@ class MainViewModel(
         if (s.ratesLoading) return
         val cbrAt = if (s.official == null) 0L else s.officialFetchedAt
         if (!RatesPolicy.due(update, trigger, cbrAt, now)) {
+            if (RatesPolicy.auto(update)) refreshOfficialPrevious(automatic = true)
             checkPurchaseAlerts()
             return
         }
@@ -519,6 +532,9 @@ class MainViewModel(
                     _state.update { it.copy(archiveLoading = false, purchaseAlertCheckComplete = true) }
                 }
             } else {
+                if (RatesPolicy.auto(update) && RatesPolicy.network(Trigger.RESUME, _state.value.settings.wifiOnly, unmetered())) {
+                    refreshOfficialPrevious(automatic = true)
+                }
                 checkPurchaseAlerts()
             }
         }
@@ -526,20 +542,23 @@ class MainViewModel(
 
     private var previousLoading = false
 
-    private fun refreshOfficialPrevious(): Job? {
-        val current = _state.value.official ?: return null
-        if (current.previousRubPerUnit.isNotEmpty() || previousLoading) return null
+    private fun refreshOfficialPrevious(automatic: Boolean = false): Job? {
+        val state = _state.value
+        val current = state.official ?: return null
+        val (home, spend) = state.wallet.let { it.home to it.spend }
+        if (previousLoading || spend == home || current.cross(spend, home) == null ||
+            current.previousOn(current.date.minusDays(1))?.cross(spend, home) != null) return null
         previousLoading = true
         return viewModelScope.launch {
             try {
-                val previous = archiveOn(current.date.minusDays(1))
+                val previous = archiveOn(current.date.minusDays(1), automatic)
                     ?.takeIf { it.date.isBefore(current.date) } ?: return@launch
                 repository.saveOfficialPrevious(current.date, previous.rubPerUnit)
-                _state.update { state ->
-                    val table = state.official
-                    if (table?.date == current.date && table.previousRubPerUnit.isEmpty()) {
-                        state.copy(official = table.copy(previousRubPerUnit = previous.rubPerUnit))
-                    } else state
+                publishMarket { latest ->
+                    val table = latest.official
+                    if (table?.date == current.date) {
+                        latest.copy(official = table.copy(previousRubPerUnit = previous.rubPerUnit + table.previousRubPerUnit))
+                    } else latest
                 }
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { /* The trend stays hidden when yesterday's table is unavailable. */
@@ -613,7 +632,15 @@ class MainViewModel(
         if (next == before) return
         _state.update { it.copy(settings = next) }
         viewModelScope.launch {
-            if (!tryStorage { repository.saveSettings(next) }) _storageErrors.tryEmit(Unit)
+            settingsWrites.withLock {
+                if (_state.value.settings != next) return@withLock
+                if (tryStorage { repository.saveSettings(next) }) {
+                    persistedSettings = next
+                } else {
+                    _state.update { if (it.settings == next) it.copy(settings = persistedSettings) else it }
+                    _storageErrors.tryEmit(Unit)
+                }
+            }
         }
     }
 
@@ -627,8 +654,9 @@ class MainViewModel(
     fun setPureBlack(value: Boolean) = updateSettings { it.copy(pureBlack = value && it.pro) }
 
     /** Only appearance changes; newer receipts and current selection remain intact. */
-    fun setCardAppearance(id: String, style: Int, customColor: Int?, material: CardMaterial) {
-        _state.update { s -> if (s.settings.pro) s.copy(wallet = s.wallet.withAppearance(id, style, customColor, material)) else s }
+    suspend fun setCardAppearance(id: String, style: Int, customColor: Int?, material: CardMaterial): Boolean {
+        if (!_state.value.settings.pro) return false
+        return commitWallet { it.copy(wallet = it.wallet.withAppearance(id, style, customColor, material)) }
     }
 
     /** Проверка кода — до сохранения; состояние Pro переживает перезапуск через WalletRepository. */
@@ -695,26 +723,26 @@ class MainViewModel(
         return viewModelScope.launch {
             try {
                 for (batch in missing.chunked(HISTORY_BATCH)) {
-                    val loaded = coroutineScope {
-                        batch.map { day ->
-                            async {
-                                val rates = archiveOn(day, automatic = purchasesOnly)
-                                rates?.let { day to it }
+                    var historyChanged = false
+                    coroutineScope {
+                        for (day in batch) launch {
+                            val rates = archiveOn(day, automatic = purchasesOnly) ?: return@launch
+                            historyWrites.withLock {
+                                val previous = _state.value.ratesHistory
+                                val needed = receiptDates(_state.value).toSet()
+                                val history = (previous + (day to rates)).entries
+                                    .sortedWith(compareByDescending<Map.Entry<LocalDate, OfficialRates>> { it.key in needed }
+                                        .thenByDescending { it.key }).take(HISTORY_MAX)
+                                    .associate { it.key to it.value }
+                                if (history != previous) {
+                                    publishMarket { it.copy(ratesHistory = history) }
+                                    historyChanged = true
+                                }
                             }
-                        }.awaitAll().filterNotNull()
-                    }
-                    if (loaded.isEmpty()) continue
-                    historyWrites.withLock {
-                        val previous = _state.value.ratesHistory
-                        val needed = receiptDates(_state.value).toSet()
-                        val recent = (previous + loaded).entries
-                            .sortedWith(compareByDescending<Map.Entry<LocalDate, OfficialRates>> { it.key in needed }
-                                .thenByDescending { it.key }).take(HISTORY_MAX)
-                        val history = recent.associate { it.key to it.value }
-                        if (history != previous) {
-                            repository.saveRatesHistory(history)
-                            _state.update { it.copy(ratesHistory = history) }
                         }
+                    }
+                    if (historyChanged) historyWrites.withLock {
+                        if (!tryStorage { repository.saveRatesHistory(_state.value.ratesHistory) }) _storageErrors.tryEmit(Unit)
                     }
                 }
             } catch (cancelled: CancellationException) { throw cancelled
@@ -791,18 +819,24 @@ class MainViewModel(
     fun markCameraUsed() {
         if (_state.value.cameraUsed) return
         _state.update { it.copy(cameraUsed = true) }
-        viewModelScope.launch { repository.saveCameraUsed() }
+        savePreference { repository.saveCameraUsed() }
     }
 
     /** Плитку предложили (добавили или отказались) — больше не спрашиваем. */
     fun markTileOffered() {
         _state.update { it.copy(tileOffered = true) }
-        viewModelScope.launch { repository.saveTileOffered() }
+        savePreference { repository.saveTileOffered() }
     }
 
     fun setCameraEmbedded(value: Boolean) {
         _state.update { it.copy(cameraEmbedded = value) }
-        viewModelScope.launch { repository.saveCameraEmbedded(value) }
+        savePreference { repository.saveCameraEmbedded(value) }
+    }
+
+    private fun savePreference(write: suspend () -> Unit) {
+        viewModelScope.launch {
+            if (!tryStorage(write)) _storageErrors.tryEmit(Unit)
+        }
     }
 
     /** Знакомство пройдено: больше не показываем. */
@@ -843,6 +877,18 @@ private fun MainUiState.migrateCardInput(): MainUiState {
     ) else copy(active = Line.SPEND, expression = Expression(), inputSnapshot = null,
         pendingConversion = InputSnapshot(wallet.spend, Line.CARD, expression, null))
 }
+
+private fun MainUiState.withStoredMarket(stored: StoredState): MainUiState = copy(
+    official = stored.official,
+    officialFetchedAt = stored.officialFetchedAt,
+    officialWeekAgo = stored.officialWeekAgo,
+    officialSource = stored.officialSource,
+    ratesHistory = stored.ratesHistory,
+    unionPay = stored.unionPay,
+    unionPayFetchedAt = stored.unionPayFetchedAt,
+    previousUnionPay = stored.previousUnionPay,
+    unionPayWeekAgo = stored.unionPayWeekAgo,
+)
 
 private fun MainUiState.resolvePendingConversion(): MainUiState {
     val pending = pendingConversion ?: return this

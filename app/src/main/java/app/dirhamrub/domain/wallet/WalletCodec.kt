@@ -62,6 +62,7 @@ object WalletCodec {
                 p[pk + "paid"] = r.paid.toPlainString()
                 p[pk + "price"] = r.price.toPlainString()
                 p[pk + "date"] = r.date.toString()
+                r.receiptId?.let { p[pk + "id"] = it }
             }
             p[k + "manual"] = c.manual.size.toString()
             c.manual.forEachIndexed { j, m ->
@@ -128,6 +129,7 @@ object WalletCodec {
                 paid = p.decimal(pk + "paid") ?: return@mapNotNull null,
                 price = p.decimal(pk + "price") ?: return@mapNotNull null,
                 date = p.date(pk + "date") ?: LocalDate.now(),
+                receiptId = p.getProperty(pk + "id"),
             )
         }
         val manual = (0 until (p.int(k + "manual") ?: 0)).mapNotNull { j ->
@@ -169,6 +171,7 @@ object WalletCodec {
             boughtIn = Currency.byCode(p.getProperty(k + "boughtIn")),
             fromCard = p.getProperty(k + "fromCard")?.takeIf { it.isNotBlank() },
             sourceRateEstimated = p.getProperty(k + "sourceRateEstimated") == "1",
+            receiptId = p.getProperty(k + "id"),
         )
     }
 
@@ -178,6 +181,7 @@ object WalletCodec {
         p[k + "got"] = t.got.toPlainString()
         p[k + "date"] = t.date.toString()
         t.fromCard?.let { p[k + "fromCard"] = it }
+        t.receiptId?.let { p[k + "id"] = it }
         if (t.sourceRateEstimated) p[k + "sourceRateEstimated"] = "1"
         t.bought?.let { (rate, inCurrency) ->
             p[k + "boughtAt"] = rate.toPlainString()

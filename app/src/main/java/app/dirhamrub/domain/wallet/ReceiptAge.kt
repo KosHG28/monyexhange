@@ -29,7 +29,8 @@ object ReceiptAge {
         return wallet.cards.mapNotNull { card ->
             val purchase = usedPurchase(card, wallet.spend, wallet.home)
                 ?.takeIf { it.date < now.date } ?: return@mapNotNull null
-            val earlier = history[purchase.date] ?: now.previousOn(purchase.date)
+            val earlier = history[purchase.date]?.takeIf { it.cross(purchase.spend, card.currency) != null }
+                ?: now.previousOn(purchase.date)
             val change = now.changeBeyond(earlier, purchase.spend, card.currency, CHANGE_THRESHOLD) ?: return@mapNotNull null
             PurchaseRateAlert(card, purchase, change)
         }

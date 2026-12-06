@@ -7,6 +7,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -33,9 +35,31 @@ internal data class BankReview(
     val cardCurrency: Currency,
 )
 
-internal data class StagedReceiptImage(val uri: Uri, val receipt: ScannedReceipt, val currency: Currency, val date: LocalDate) {
+internal val bankReviewSaver = listSaver<BankReview?, String>(
+    save = { review ->
+        if (review == null) emptyList()
+        else listOf(review.cardCurrency.code, review.uri?.toString().orEmpty()) + review.reading.lines
+    },
+    restore = { data ->
+        val currency = data.firstOrNull()?.let(Currency::byCode)
+        if (currency == null) null else {
+            val uri = data.getOrNull(1)?.takeIf(String::isNotEmpty)?.let(Uri::parse)
+            val lines = data.drop(2)
+            val candidates = BankImport.candidates(lines, currency)
+            if (candidates.isEmpty()) null else BankReview(uri, ScreenshotReading(lines, emptyList(), uri), candidates, currency)
+        }
+    },
+)
+
+internal data class StagedReceiptImage(val uri: Uri, val receipt: ScannedReceipt, val currency: Currency, val date: LocalDate, val receiptId: String? = null) {
     fun matches(card: BankCard): Boolean {
         if (card.currency != currency) return false
+        if (receiptId != null) {
+            return when (val item = receipt) {
+                is ScannedReceipt.Purchase -> card.purchases.any { it.spend == item.spend && it.receiptId == receiptId }
+                is ScannedReceipt.Transfer -> card.transfer?.receiptId == receiptId || card.history.any { it.receiptId == receiptId }
+            }
+        }
         return when (val r = receipt) {
             is ScannedReceipt.Purchase -> card.purchaseFor(r.spend)?.let {
                 it.paid.compareTo(r.paid) == 0 && it.price.compareTo(r.price) == 0 && it.date == date
@@ -54,13 +78,13 @@ internal val stagedShotsSaver = mapSaver<MutableMap<String, StagedReceiptImage>>
             ArrayList(dates + when (val r = image.receipt) {
                 is ScannedReceipt.Purchase -> listOf("buy", r.spend.code, r.paid.toPlainString(), r.price.toPlainString())
                 is ScannedReceipt.Transfer -> listOf("topup", r.sentCurrency.code, r.sent.toPlainString(), r.got.toPlainString())
-            })
+            } + image.receiptId.orEmpty())
         }
     },
     restore = { saved ->
         saved.mapNotNull { (kind, data) ->
             val row = data as? List<*> ?: return@mapNotNull null
-            if (row.size != 7) return@mapNotNull null
+            if (row.size !in 7..8) return@mapNotNull null
             val uri = row[0] as? String ?: return@mapNotNull null
             val currency = (row[1] as? String)?.let(Currency::byCode) ?: return@mapNotNull null
             val date = runCatching { LocalDate.parse(row[2] as? String) }.getOrNull() ?: return@mapNotNull null
@@ -69,7 +93,7 @@ internal val stagedShotsSaver = mapSaver<MutableMap<String, StagedReceiptImage>>
             val second = (row[6] as? String)?.toBigDecimalOrNull() ?: return@mapNotNull null
             val receipt = if (row[3] == "buy") ScannedReceipt.Purchase(counterpart, first, second)
             else ScannedReceipt.Transfer(first, counterpart, second)
-            kind to StagedReceiptImage(Uri.parse(uri), receipt, currency, date)
+            kind to StagedReceiptImage(Uri.parse(uri), receipt, currency, date, (row.getOrNull(7) as? String)?.takeIf(String::isNotEmpty))
         }.toMap().toMutableMap()
     },
 )
@@ -79,25 +103,29 @@ internal fun BankReviewDialog(
     review: BankReview,
     rates: OfficialRates?,
     allowPurchase: Boolean,
+    retainOriginal: Boolean,
     onDismiss: () -> Unit,
     onApply: (ScannedReceipt, LocalDate) -> Unit,
 ) {
     val colors = AppTheme.colors
-    var index by remember(review) { mutableIntStateOf(0) }
-    val candidate = review.candidates[index]
-    var operation by remember(candidate) { mutableStateOf(candidate.operation) }
+    var index by rememberSaveable { mutableIntStateOf(0) }
+    val candidate = review.candidates[index.coerceIn(review.candidates.indices)]
+    var operation by rememberSaveable(index) { mutableStateOf(candidate.operation) }
     val options = remember(review.cardCurrency) { Currency.entries.filter { it != review.cardCurrency } }
     val needsYenChoice = candidate.ambiguousYen != null
-    var currency by remember(candidate) { mutableStateOf(candidate.counterpart?.currency ?: options.first()) }
-    var yenConfirmed by remember(candidate) { mutableStateOf(!needsYenChoice) }
-    var counterpart by remember(candidate) {
+    var currency by rememberSaveable(index) { mutableStateOf(candidate.counterpart?.currency ?: options.first()) }
+    var yenConfirmed by rememberSaveable(index) { mutableStateOf(!needsYenChoice) }
+    var counterpart by rememberSaveable(index) {
         mutableStateOf((candidate.counterpart?.amount ?: candidate.ambiguousYen)?.let(Numbers::exactInput).orEmpty())
     }
-    var onCard by remember(candidate) { mutableStateOf(candidate.onCard?.amount?.let(Numbers::exactInput).orEmpty()) }
-    var dateText by remember(candidate) { mutableStateOf(candidate.date?.toString().orEmpty()) }
+    var onCard by rememberSaveable(index) { mutableStateOf(candidate.onCard?.amount?.let(Numbers::exactInput).orEmpty()) }
+    var dateText by rememberSaveable(index) { mutableStateOf(candidate.date?.toString().orEmpty()) }
     val paid = Numbers.parse(counterpart)?.takeIf { it.signum() > 0 }
     val received = Numbers.parse(onCard)?.takeIf { it.signum() > 0 }
-    val date = remember(dateText) { runCatching { LocalDate.parse(dateText.trim()) }.getOrNull() }
+    val today = LocalDate.now()
+    val parsedDate = remember(dateText) { runCatching { LocalDate.parse(dateText.trim()) }.getOrNull() }
+    val tooLate = parsedDate?.isAfter(today) == true
+    val date = parsedDate.takeUnless { tooLate }
     val accepted = (operation == BankOperation.TRANSFER || operation == BankOperation.PURCHASE && allowPurchase) && !candidate.operation.blocked &&
         paid != null && received != null && date != null && yenConfirmed
     AlertDialog(
@@ -113,6 +141,9 @@ internal fun BankReviewDialog(
                     }
                 }
                 ScreenshotFragment(review, candidate.sourceLines)
+                if (retainOriginal && review.uri == null) {
+                    Text(stringResource(R.string.scan_attachment_failed), color = colors.muted)
+                }
                 if (candidate.operation.blocked) {
                     val message = if (candidate.operation == BankOperation.REFUND) R.string.scan_refund else R.string.scan_unsuccessful
                     Text(stringResource(message), color = colors.muted)
@@ -144,19 +175,21 @@ internal fun BankReviewDialog(
                     }
                     AmountField(b, onCard, { onCard = it }, b, trailing = { FieldSuffix(review.cardCurrency.code) })
                     if (paid != null && received != null) {
-                        ReceiptTypo(paid, received, rates?.cross(review.cardCurrency, currency))
+                        if (transfer) ReceiptTypo(paid, received, rates?.cross(review.cardCurrency, currency))
+                        else if (operation == BankOperation.PURCHASE) ReceiptTypo(received, paid, rates?.cross(currency, review.cardCurrency))
                     }
                     if (candidate.verifiedTotal) Text(stringResource(R.string.scan_fee_included), color = colors.muted)
                     if (candidate.inferredYear && date == candidate.date) {
                         Text(stringResource(R.string.scan_current_year), color = colors.muted)
                     }
-                    if (candidate.date == null && dateText.isEmpty()) {
+                    if (date == null) {
                         TextButton(onClick = { dateText = LocalDate.now().toString() }) {
                             Text(stringResource(R.string.scan_date_today))
                         }
                     }
                     OutlinedTextField(dateText, { dateText = it.take(10) }, label = { Text(stringResource(R.string.scan_date)) },
-                        singleLine = true, isError = date == null, modifier = Modifier.fillMaxWidth())
+                        singleLine = true, isError = date == null, modifier = Modifier.fillMaxWidth(),
+                        supportingText = if (tooLate) ({ Text(stringResource(R.string.scan_future_date)) }) else null)
                 }
             }
         },

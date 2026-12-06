@@ -103,6 +103,7 @@ internal fun BankCardView(
     tripPreview: Boolean = false,
     reflectionTilt: State<Offset>? = null,
     colorSweep: State<Float>? = null,
+    ringGap: Dp = RING_GAP,
 ) {
     val colors = AppTheme.colors
     val type = AppTheme.type
@@ -168,7 +169,7 @@ internal fun BankCardView(
     }
 
     // Зазор под общую рамку выбранной карты (её рисует ряд): размер и соседи не меняются.
-    Box(Modifier.padding(RING_GAP)) {
+    Box(Modifier.padding(ringGap)) {
         Box(
             modifier = Modifier
                 .size(width, height)

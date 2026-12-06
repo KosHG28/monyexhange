@@ -45,6 +45,7 @@ import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.DirhamTheme
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
+import app.dirhamrub.data.MlKitStartup
 import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
@@ -148,7 +149,12 @@ private fun NanoLab() {
     val colors = AppTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val model = remember { runCatching { Generation.getClient() } }
+    val model = remember {
+        runCatching {
+            MlKitStartup.initialize(context)
+            Generation.getClient()
+        }
+    }
     DisposableEffect(Unit) { onDispose { model.getOrNull()?.close() } }
     val log = remember { mutableStateListOf<String>() }
     var busy by remember { mutableStateOf<Job?>(null) }

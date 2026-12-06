@@ -32,16 +32,18 @@ class QuoteCache {
             val old = current[i++]
             if (old.reference !== reference || old.up !== up || old.history !== history || old.wallet.spend != wallet.spend || old.wallet.home != wallet.home) continue
             if (old.wallet === wallet || old.wallet.cards === wallet.cards) return old.result
-            if (old.wallet.cards.size == wallet.cards.size && old.wallet.cards.indices.all { index ->
-                val before = old.wallet.cards[index]
-                val after = wallet.cards[index]
+            if (old.wallet.cards.size != wallet.cards.size) continue
+            val previousById = old.wallet.cards.associateBy { it.id }
+            if (wallet.cards.all { after ->
+                val before = previousById[after.id] ?: return@all false
                 before === after || before.copy(
                     name = after.name, style = after.style, network = after.network,
                     customColor = after.customColor, material = after.material,
                 ) == after
             }) {
-                val cardsById = wallet.cards.associateBy { it.id }
-                val rebound = old.result.copy(quotes = old.result.quotes.map { q -> q.copy(card = cardsById.getValue(q.card.id)) })
+                val rebound = old.result.copy(quotes = wallet.cards.mapNotNull { card ->
+                    old.result.of(card.id)?.let { if (it.card === card) it else it.copy(card = card) }
+                })
                 store(Entry(wallet, reference, up, history, rebound))
                 return rebound
             }

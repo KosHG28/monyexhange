@@ -247,6 +247,49 @@ def verify_purchase_alert():
     print("Grouped alerts, reopening the sheet, the targeted new receipt and editing its date verified.", flush=True)
 
 
+def verify_payment_flights():
+    adb("shell", "cmd", "uimode", "night", "no")
+    adb("shell", "settings", "put", "global", "animator_duration_scale", "3")
+    remote = "/sdcard/calculator-payment-flight.mp4"
+    adb("shell", "rm", "-f", remote)
+    recording = None
+    try:
+        start("main")
+        for label, field in (
+            ("Карта в юанях", "Валюта карты"),
+            ("Наличные AED", "Валюта наличных"),
+        ):
+            row = find(label, prefix=True)
+            if "true" not in (row.get("selected"), row.get("checked")):
+                tap(label, prefix=True)
+            before = bounds(find(label, prefix=True, selected=True))
+            if recording is None:
+                recording = subprocess.Popen(
+                    ["adb", "shell", "screenrecord", "--size", "540x1200", "--time-limit", "8", remote],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                )
+                time.sleep(0.8)
+            tap(label, prefix=True)
+            find(field)
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            after = bounds(find(label, prefix=True, selected=True))
+            assert before == after, f"{label} changed position after returning from the editor"
+        print("Card and cash open their editors from the calculator and return to the same rows.", flush=True)
+    finally:
+        if recording is not None:
+            _, errors = recording.communicate(timeout=13)
+            assert recording.returncode == 0, errors.decode(errors="replace")
+            video = out / "calculator-payment-flight.mp4"
+            adb("pull", remote, str(video))
+            assert video.stat().st_size > 1000
+        adb("shell", "settings", "put", "global", "animator_duration_scale", "1")
+
+
+if "--payment-flights" in sys.argv:
+    verify_payment_flights()
+    sys.exit(0)
+
+
 if "--purchase-alert" in sys.argv:
     verify_purchase_alert()
     sys.exit(0)

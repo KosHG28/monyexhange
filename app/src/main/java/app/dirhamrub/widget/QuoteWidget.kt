@@ -74,14 +74,14 @@ class QuoteWidget : AppWidgetProvider() {
         val flag = Countries.placeFor(spend, wallet.place, null)?.flag ?: spend.flag
         views.setTextViewText(R.id.widget_place, "$flag ${Numbers.moneyWhole(amount)} ${spend.code}")
         if (spend == home && (best == null || best.homePerUnit.compareTo(BigDecimal.ONE) == 0)) {
-            views.setTextViewText(R.id.widget_sum, "${Numbers.moneyWhole(amount)} ${home.mark}")
+            views.setTextViewText(R.id.widget_sum, "${Numbers.total(amount, state.rounding, home.digits.coerceAtLeast(2))} ${home.mark}")
             views.setTextViewText(R.id.widget_card, context.getString(R.string.currency_home_label))
         } else if (perUnit == null) {
             views.setTextViewText(R.id.widget_sum, "—")
             views.setTextViewText(R.id.widget_card, context.getString(R.string.widget_no_rate))
         } else {
             val approx = best == null || best.basis.approximate || best.basis == RateBasis.OFFICIAL
-            val sum = Numbers.moneyWhole(amount.multiply(perUnit, MC))
+            val sum = Numbers.total(amount.multiply(perUnit, MC), state.rounding, home.digits.coerceAtLeast(2))
             views.setTextViewText(R.id.widget_sum, "${if (approx) "≈ " else ""}$sum ${home.mark}")
             views.setTextViewText(
                 R.id.widget_card,

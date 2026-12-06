@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.net.Uri
+import app.dirhamrub.data.MlKitStartup
 import app.dirhamrub.data.ReceiptImages
 import app.dirhamrub.data.ReceiptShots
 import com.google.mlkit.vision.common.InputImage
@@ -31,6 +32,8 @@ internal suspend fun readBankScreenshot(context: Context, uri: Uri): ScreenshotR
             runCatching { ReceiptImages.decode(context, uri, OCR_MAX_SIDE) }.getOrNull().also { bitmap = it }
         } ?: return null
         val draftUri = withContext(Dispatchers.IO) { ReceiptShots.stage(context, decoded) }
+        val initialized = withContext(Dispatchers.IO) { runCatching { MlKitStartup.initialize(context) } }
+        if (initialized.isFailure) return null
         val client = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }.getOrNull() ?: return null
         recognizer = client
         submitted = true

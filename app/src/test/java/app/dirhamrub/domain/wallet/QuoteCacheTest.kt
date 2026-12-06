@@ -60,6 +60,17 @@ class QuoteCacheTest {
         assertNull(cache.quote(next.copy(cards = emptyList()), rates, null).of(cash.id))
     }
 
+    @Test fun `reordering equal quotes preserves list order without recalculating prices`() {
+        val cache = QuoteCache()
+        val second = card.copy(id = "second")
+        val ordered = wallet.copy(cards = listOf(card, second))
+        assertEquals(card.id, cache.quote(ordered, rates, null).best?.card?.id)
+        val reversed = ordered.copy(cards = ordered.cards.reversed())
+        assertEquals(RateEngine.quoteAll(reversed, rates), cache.quote(reversed, rates, null))
+        assertEquals(second.id, cache.quote(reversed, rates, null).best?.card?.id)
+        assertEquals(1, cache.calculations)
+    }
+
     @Test fun `allocation probe for selection-only updates records bounded cache benefit`() {
         val bean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean ?: return
         if (!bean.isThreadAllocatedMemorySupported) return

@@ -246,4 +246,12 @@ class CalculatorTest {
             check(edited.value.compareTo(java.math.BigDecimal(count * 10L + 1)) == 0)
         }
     }
+    @Test fun `leading negative number stays a single term after restoring a multiplication`() {
+        val expression = type(*digits("100-250")).press(Key.Equals).press(Key.Times).press(Key.Digit(2))
+        val restored = Expression.parse(expression.serialize())
+        assertEquals(expression, restored)
+        assertEquals("−150 × 2", restored.display())
+        assertEquals(0, BigDecimal("-300").compareTo(restored.value))
+    }
+
 }

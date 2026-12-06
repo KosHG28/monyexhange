@@ -22,6 +22,7 @@ internal fun PhotoPriceReview(
     onDismiss: () -> Unit,
 ) {
     var currency by remember(label) { mutableStateOf(label.sourceCurrency ?: spend) }
+    var currencyConfirmed by remember(label) { mutableStateOf(!label.needsCurrencyChoice) }
     var value by remember(label) { mutableStateOf(Numbers.exactInput(label.value)) }
     val parsed = Numbers.parse(value)?.takeIf { it.signum() > 0 }
     val title = stringResource(R.string.camera_review_price)
@@ -33,13 +34,17 @@ internal fun PhotoPriceReview(
             Column {
                 AmountField(title, value, { value = it }, title, selectable = true, trailing = {
                     CurrencyDropdown(currency, (listOf(currency, spend) + Currency.POPULAR).distinct(),
-                        { currency = it }, pick, Currency.entries)
+                        {
+                            currency = it
+                            currencyConfirmed = true
+                        }, pick, Currency.entries)
                 })
-                if (currency != spend) Text(stringResource(R.string.camera_review_currency, currency.code))
+                if (!currencyConfirmed) Text(pick)
+                if (currencyConfirmed && currency != spend) Text(stringResource(R.string.camera_review_currency, currency.code))
             }
         },
         confirmButton = {
-            TextButton(onClick = { parsed?.let { onUse(it, currency) } }, enabled = parsed != null) {
+            TextButton(onClick = { parsed?.let { onUse(it, currency) } }, enabled = parsed != null && currencyConfirmed) {
                 Text(stringResource(R.string.price_sheet_to_calc))
             }
         },

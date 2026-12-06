@@ -86,4 +86,17 @@ class AtmTest {
         assertEquals(Currency.RUB, updatedCash.transfer!!.bought!!.second)
     }
 
+    @Test fun `withdrawing costs are averaged after converting each historical snapshot`() {
+        val cash = atm(yuan, "2000").copy(
+            transferMode = TransferMode.AVERAGE,
+            transfer = TransferReceipt(BigDecimal("100"), Currency.CNY, BigDecimal("4000"), day,
+                boughtAt = BigDecimal("12"), boughtIn = Currency.RUB, fromCard = yuan.id),
+            history = listOf(TransferReceipt(BigDecimal("100"), Currency.CNY, BigDecimal("4000"), day.minusDays(1),
+                boughtAt = BigDecimal("0.25"), boughtIn = Currency.USD, fromCard = yuan.id)),
+        )
+        val reference = cbr.copy(rubPerUnit = cbr.rubPerUnit + (Currency.USD to BigDecimal("80")))
+        val cost = RateEngine.cardToHome(cash, Currency.RUB, reference, listOf(yuan, cash))!!.first
+        assertEquals(0, BigDecimal("0.4").compareTo(cost))
+    }
+
 }

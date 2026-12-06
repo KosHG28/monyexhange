@@ -67,7 +67,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     private var lastTracked: List<TrackedPrice> = emptyList()
     private var photoGeneration = 0L
-    private val snapshotCurrencies = HashMap<Long, Currency>()
+    private val snapshotCurrencies = HashMap<Long, Currency?>()
     private var focusId = NO_FOCUS
     private var lastNowMs = 0L
     /** Когда метка впервые показана — для плавного появления. */
@@ -164,7 +164,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             lastTracked = results.mapIndexed { i, match ->
                 val price = match.candidate
                 val id = -1L - i
-                snapshotCurrencies[id] = match.currency
+                snapshotCurrencies[id] = match.currency.takeUnless { match.needsCurrencyChoice }
                 TrackedPrice(id, price.value, price.box, price.score, price.hasCurrency, price.isOld, 1f,
                     !match.needsReview, price.extent, price.angle, price.height)
             }
@@ -241,6 +241,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         for (t in order) {
             if (labels.size >= MAX_LABELS) break
             val focused = t.id == focusId
+            val needsCurrency = snapshotCurrencies.containsKey(t.id) && snapshotCurrencies[t.id] == null
             val printed = snapshotCurrencies[t.id] ?: spend
             val canQuote = printed == spend && (!paused || t.confident)
             val rowRate = rate.takeIf { canQuote }
@@ -250,7 +251,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 cached.home == home && cached.rate == rowRate && cached.official == rowOfficial) cached else {
                 val homeAmount = rowRate?.let { t.value.multiply(it, MC) }
                 val amount = homeAmount?.let { "${Numbers.cheat(it)} ${home.mark}" }
-                    ?: "${Numbers.groupInput(Numbers.exactInput(t.value))} ${printed.mark}"
+                    ?: Numbers.groupInput(Numbers.exactInput(t.value)) +
+                        if (needsCurrency) "" else " ${printed.mark}"
                 LabelContent(t.value, printed, home, rowRate, rowOfficial, amount, homeAmount,
                     rowOfficial?.let { t.value.multiply(it, MC) }).also { contents[t.id] = it }
             }
@@ -321,6 +323,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 homeAmount = homeAmount,
                 officialAmount = content.officialAmount,
                 sourceCurrency = snapshotCurrencies[t.id],
+                needsCurrencyChoice = needsCurrency,
             )
         }
         _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else LabelFrame(labels, ++version)

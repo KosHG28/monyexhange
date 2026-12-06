@@ -450,4 +450,16 @@ class PriceParserTest {
         assertTrue(price.needsReview)
     }
 
+    @Test fun `mixed currency amounts on the same line keep their printed currencies`() {
+        val block = OcrBlock(listOf(line("100", "USD", "·", "367", "AED")))
+        val result = photoPrices(listOf(block), Currency.AED, null).associate { it.candidate.value.toPlainString() to it.currency }
+        assertEquals(mapOf("100" to Currency.USD, "367" to Currency.AED), result)
+    }
+
+    @Test fun `two currency markers without a unique amount require a manual choice`() {
+        val block = OcrBlock(listOf(line("USD", "100", "AED")))
+        val price = photoPrices(listOf(block), Currency.AED, null).single()
+        assertTrue(price.needsCurrencyChoice)
+    }
+
 }

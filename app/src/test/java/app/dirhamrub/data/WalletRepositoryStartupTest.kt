@@ -51,4 +51,22 @@ class WalletRepositoryStartupTest {
         assertNull(preferences.values.value[table])
         Unit
     }
+    @Test fun `wallet reads retry transient failures and cleanup requires a confirmed snapshot`() =
+        kotlinx.coroutines.test.runTest {
+            val wallet = Wallet(cards = listOf(BankCard("saved", "Карта", Currency.RUB, 0)))
+            val storage = MemoryPreferences(preferencesOf(stringPreferencesKey("wallet") to WalletCodec.encode(wallet)))
+            var failuresLeft = 2
+            val flaky = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> by storage {
+                override val data = kotlinx.coroutines.flow.flow {
+                    if (failuresLeft-- > 0) throw java.io.IOException("temporary read failure")
+                    emit(storage.values.value)
+                }
+            }
+            val repo = WalletRepository(flaky, MemoryPreferences(), MemoryPreferences(),
+                kotlinx.coroutines.test.StandardTestDispatcher(testScheduler))
+            assertNull(repo.confirmedWalletIds())
+            assertEquals(wallet, repo.load().wallet)
+            assertEquals(setOf("saved"), repo.confirmedWalletIds())
+        }
+
 }

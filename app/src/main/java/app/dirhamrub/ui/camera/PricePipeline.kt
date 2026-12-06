@@ -1,6 +1,7 @@
 package app.dirhamrub.ui.camera
 
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -8,6 +9,8 @@ import android.graphics.Shader
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.OcrBlock
+import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceCurrency
 import app.dirhamrub.domain.price.PriceParser
 import app.dirhamrub.domain.price.PriceTracker
@@ -19,6 +22,7 @@ import app.dirhamrub.domain.wallet.Currency
 import com.google.mlkit.vision.text.Text
 import java.math.BigDecimal
 import kotlin.math.hypot
+import kotlin.math.atan2
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,15 +112,32 @@ class PricePipeline(private val metrics: LabelMetrics) {
     /** Цены, у которых нужны цвета ценника (фоновый поток анализатора). */
     fun sampleTargets(generation: Long): List<SampleTarget> = synchronized(this) {
         if (!embedded || paused || homePerUnit == null || generation != photoGeneration) return emptyList()
+        val poses = _frames.value.poses
         lastTracked.filter { it.confident }.mapNotNull { t ->
+            if (poses.containsKey(t.id) && poses[t.id] == null) return@mapNotNull null
             val e = t.extent
-            if (t.angle == 0f) {
+            val target = if (t.angle == 0f) {
                 SampleTarget(t.id, e.centerX, e.centerY, e.width, e.height, 0f)
             } else {
                 val w = orientedWidth(e.width, t.height, t.angle) ?: return@mapNotNull null
                 SampleTarget(t.id, e.centerX, e.centerY, w, t.height, t.angle)
             }
+            val pose = poses[t.id]
+            if (pose == null) target else target.transformed(pose)
         }
+    }
+
+    private fun SampleTarget.transformed(pose: Matrix): SampleTarget {
+        val radians = Math.toRadians(angle.toDouble())
+        val cos = kotlin.math.cos(radians).toFloat()
+        val sin = kotlin.math.sin(radians).toFloat()
+        val axis = floatArrayOf(cx, cy, cx + cos * width / 2f, cy + sin * width / 2f,
+            cx - sin * height / 2f, cy + cos * height / 2f)
+        pose.mapPoints(axis)
+        val dx = axis[2] - axis[0]
+        val dy = axis[3] - axis[1]
+        return SampleTarget(id, axis[0], axis[1], 2f * hypot(dx, dy),
+            2f * hypot(axis[4] - axis[0], axis[5] - axis[1]), Math.toDegrees(atan2(dy, dx).toDouble()).toFloat())
     }
 
     /** Новые цвета ценника для метки [id]: смешиваются с прежними, чтобы подложка не мигала. */
@@ -172,22 +193,61 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
     }
 
-    /** Кадр OCR (фоновый поток). */
-    fun onText(text: Text?, nowMs: Long, generation: Long) {
+    fun isLive(generation: Long): Boolean = synchronized(this) { !paused && generation == photoGeneration }
+
+    fun tracksPrint(): Boolean = embedded && homePerUnit != null
+
+    fun singlePriceRegion(): RectF? {
+        val frame = _frames.value
+        val label = frame.labels.singleOrNull { !it.unsure && frame.isVisible(it) } ?: return null
+        return RectF(label.frame).apply {
+            frame.poses[label.id]?.mapRect(this)
+            inset(-width() * 0.45f, -height() * 1.35f)
+        }
+    }
+
+    fun trackedBoxes(): Map<Long, Box> = buildMap {
+        val frame = _frames.value
+        for (label in frame.labels) {
+            val pose = frame.poses[label.id] ?: continue
+            val box = RectF(label.box).also { pose.mapRect(it) }
+            put(label.id, Box(box.left, box.top, box.right, box.bottom))
+        }
+    }
+
+    fun setMotion(generation: Long, poses: Map<Long, Matrix?>) {
+        synchronized(this) {
+            if (paused || generation != photoGeneration || !embedded) return
+            val frame = _frames.value
+            if (frame.labels.isEmpty()) return
+            val visible = posesInViewport(frame.labels, poses)
+            if (frame.poses != visible) _frames.value = frame.copy(poses = visible)
+        }
+    }
+
+    internal data class Detection(val parser: PriceParser, val prices: List<PriceCandidate>)
+
+    internal fun detect(blocks: List<OcrBlock>, generation: Long): Detection? {
         val (activeParser, spend) = synchronized(this) {
-            if (paused || generation != photoGeneration) return
+            if (paused || generation != photoGeneration) return null
             parser to spend
         }
         // Границы экрана: цены у левого и правого края могли обрезаться — их не показываем.
         val width = viewWidth
         val height = viewHeight
         val bounds = if (width > 0f && height > 0f) Box(0f, 0f, width, height) else null
-        val candidates = activeParser.parse(livePriceBlocks(OcrMapper.map(text), spend), bounds)
+        return Detection(activeParser, activeParser.parse(livePriceBlocks(blocks, spend), bounds))
+    }
+
+    internal fun onPrices(
+        result: Detection, nowMs: Long, generation: Long, trackedBoxes: Map<Long, Box>,
+        motion: (List<PriceLabel>, Set<Long>) -> Map<Long, Matrix?>,
+    ) {
         synchronized(this) {
-            if (paused || generation != photoGeneration || activeParser !== parser) return
-            lastTracked = tracker.update(candidates, nowMs)
+            if (paused || generation != photoGeneration || result.parser !== parser) return
+            lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksPrint(), trackedBoxes = trackedBoxes)
             lastNowMs = nowMs
-            publish()
+            publish(motion)
         }
     }
 
@@ -195,7 +255,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         synchronized(this) { publish() }
     }
 
-    private fun publish() {
+    private fun publish(motion: ((List<PriceLabel>, Set<Long>) -> Map<Long, Matrix?>)? = null) {
         if (lastTracked.isEmpty()) {
             shownAt.clear()
             colors.clear()
@@ -264,12 +324,11 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 focused -> "≈ $amount"
                 else -> amount
             }
-            // Появление рисует оверлей от [first]: плашка выпрыгивает, вписанная сумма проявляется.
+            // Оверлей рисует появление плашки или акцентов вписанной суммы от [first].
             val first = shownAt.getOrPut(t.id) { lastNowMs }
             val alpha = t.alpha
             // Вписываем только уверенные цены с пересчётом: догадку, выглядящую как настоящая цена, не рисуем.
             if (!paused && embedded && t.confident && homeAmount != null) {
-                // Вписанная сумма появляется своей анимацией (проявляется слева направо) — без общего затухания.
                 val label = embeddedLabel(t, focused, alpha, first, amount, homeAmount, content.officialAmount)
                 if (label != null) {
                     labels += label
@@ -326,7 +385,25 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 needsCurrencyChoice = needsCurrency,
             )
         }
-        _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else LabelFrame(labels, ++version)
+        val poses = when {
+            labels.none { it.embedded } -> emptyMap()
+            motion == null -> _frames.value.poses
+            else -> motion(labels, lastTracked.filter { it.observed }.mapTo(HashSet()) { it.id })
+        }
+        _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else LabelFrame(labels, ++version, posesInViewport(labels, poses))
+    }
+
+    private fun posesInViewport(labels: List<PriceLabel>, poses: Map<Long, Matrix?>): Map<Long, Matrix?> {
+        if (poses.isEmpty() || viewWidth <= 0f || viewHeight <= 0f) return poses
+        val visible = poses.toMutableMap()
+        val area = RectF()
+        for (label in labels) {
+            val pose = poses[label.id] ?: continue
+            area.set(label.box)
+            pose.mapRect(area)
+            if (!area.intersects(0f, 0f, viewWidth, viewHeight)) visible[label.id] = null
+        }
+        return visible
     }
 
     /**
@@ -387,6 +464,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             id = t.id, value = t.value, isOld = t.isOld, unsure = false, focused = focused,
             alpha = alpha,
             box = RectF(t.box.left, t.box.top, t.box.right, t.box.bottom),
+            frame = RectF(t.extent.left, t.extent.top, t.extent.right, t.extent.bottom),
             pill = patch,
             bubble = EMPTY_PATH,
             text = text,

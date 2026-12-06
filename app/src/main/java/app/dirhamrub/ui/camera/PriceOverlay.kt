@@ -35,13 +35,16 @@ fun PriceOverlay(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current.density
-    // Часы для проявления вписанных сумм: тикают каждый кадр, только пока какая-то сумма проявляется.
+    // Часы тикают только во время появления плашки или акцента вписанной суммы.
     val reduceMotion = LocalReduceMotion.current
     val clock = remember { mutableLongStateOf(0L) }
     LaunchedEffect(frame, reduceMotion) {
         if (reduceMotion) return@LaunchedEffect
         snapshotFlow {
-            if (reveal.value) null else frame.value.labels.maxOfOrNull { it.shownAt + REVEAL_MS }
+            val current = frame.value
+            if (reveal.value) null else current.labels.maxOfOrNull {
+                if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
+            }
         }.collectLatest { deadline ->
             if (deadline == null) return@collectLatest
             while (SystemClock.uptimeMillis() < deadline) {
@@ -89,7 +92,8 @@ fun PriceOverlay(
     Canvas(modifier) {
         // Палец на экране — показываем настоящие ценники без меток.
         if (reveal.value) return@Canvas
-        val labels = frame.value.labels
+        val current = frame.value
+        val labels = current.labels
         if (labels.isEmpty()) return@Canvas
         val now = maxOf(clock.longValue, SystemClock.uptimeMillis())
         drawIntoCanvas { canvas ->
@@ -98,11 +102,17 @@ fun PriceOverlay(
             for (pass in 0..1) {
                 for (i in labels.indices) {
                     val l = labels[i]
-                    if (l.focused != (pass == 1)) continue
+                    if (l.focused != (pass == 1) || !current.isVisible(l)) continue
                     val a = (l.alpha * 255f).toInt().coerceIn(0, 255)
                     if (l.embedded) {
-                        val reveal = if (reduceMotion) 1f else ((now - l.shownAt) / REVEAL_MS.toFloat()).coerceIn(0f, 1f)
-                        drawEmbedded(c, l, a, paints, reveal)
+                        val accent = if (reduceMotion) 1f else ((now - l.shownAt) / EMBEDDED_ACCENT_MS.toFloat()).coerceIn(0f, 1f)
+                        val pose = current.poses[l.id]
+                        if (pose != null) {
+                            c.save()
+                            c.concat(pose)
+                        }
+                        drawEmbedded(c, l, a, paints, accent)
+                        if (pose != null) c.restore()
                         continue
                     }
                     val tint = when {
@@ -162,27 +172,18 @@ fun PriceOverlay(
  * Сумма, вписанная в ценник: подложка цвета бумаги с мягким краем закрывает старую цену,
  * сумма — цветом цифр, под ней красная черта (у старой цены — зачёркивание цветом цифр);
  * у цены в фокусе — тонкие красные уголки.
- * [reveal] 0..1 — проявление: подложка закрывает цену слева направо, затем проступает сумма,
- * дорисовывается черта, уголки сходятся к цене.
+ * Подложка и сумма видны сразу. [accent] 0..1 задаёт движение черты и уголков.
  */
-private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, paints: OverlayPaints, reveal: Float) {
-    val wipe = easeOut((reveal / 0.7f).coerceIn(0f, 1f))
-    val textIn = ((reveal - 0.3f) / 0.45f).coerceIn(0f, 1f)
-    val markIn = easeOut(((reveal - 0.5f) / 0.5f).coerceIn(0f, 1f))
-    val cornersIn = easeOut(reveal)
+private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, paints: OverlayPaints, accent: Float) {
+    val accentIn = easeOut(accent)
     // Наклонный ценник: всё посчитано ровно в системе строки — поворачиваем холст вокруг её центра.
     val tilted = l.angle != 0f
     if (tilted) {
         c.save()
         c.rotate(l.angle, l.pivotX, l.pivotY)
     }
-    // Бумага — переходом от начала строки к концу, если ценник освещён неровно; закрывает цену слева направо.
+    // Бумага — переходом от начала строки к концу, если ценник освещён неровно.
     val f = l.feather
-    val wiping = wipe < 1f
-    if (wiping) {
-        c.save()
-        c.clipRect(f.left, f.top - f.height(), f.left + f.width() * wipe, f.bottom + f.height())
-    }
     paints.patch.color = l.paper
     paints.patch.shader = l.paperShader
     paints.patch.alpha = (a * 0.55f).toInt()
@@ -190,25 +191,21 @@ private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, pain
     paints.patch.alpha = a
     c.drawRoundRect(l.pill, l.radius, l.radius, paints.patch)
     paints.patch.shader = null
-    if (wiping) c.restore()
+    paints.embed.textSize = l.textSize
+    paints.embed.color = l.ink
+    paints.embed.alpha = a
+    c.drawText(l.text, l.textX, l.textY, paints.embed)
 
-    if (textIn > 0f) {
-        paints.embed.textSize = l.textSize
-        paints.embed.color = l.ink
-        paints.embed.alpha = (a * textIn).toInt()
-        c.drawText(l.text, l.textX, l.textY, paints.embed)
-    }
-
-    if (markIn > 0f) {
+    if (accentIn > 0f) {
         val m = l.mark
         paints.patch.color = if (l.isOld) l.ink else paints.accent
         paints.patch.alpha = a
-        c.drawRect(m.left, m.top, m.left + m.width() * markIn, m.bottom, paints.patch)
+        c.drawRect(m.left, m.top, m.left + m.width() * accentIn, m.bottom, paints.patch)
     }
 
-    if (l.focused && cornersIn > 0f) {
+    if (l.focused && accentIn > 0f) {
         // Уголки сходятся к цене: от 1,25 размера к рамке.
-        val grow = 1f + 0.25f * (1f - cornersIn)
+        val grow = 1f + 0.25f * (1f - accentIn)
         val hw = f.width() / 2f * grow
         val hh = f.height() / 2f * grow
         val cx = f.centerX()
@@ -219,7 +216,7 @@ private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, pain
         val bottom = cy + hh
         val len = min(paints.cornerLen, min(f.width(), f.height()) / 3f)
         paints.corner.color = paints.accent
-        paints.corner.alpha = (a * cornersIn).toInt()
+        paints.corner.alpha = (a * accentIn).toInt()
         c.drawLine(left, top, left + len, top, paints.corner)
         c.drawLine(left, top, left, top + len, paints.corner)
         c.drawLine(right, top, right - len, top, paints.corner)
@@ -237,7 +234,8 @@ private fun easeOut(p: Float): Float {
     return 1f - q * q * q
 }
 
-/** Длительность проявления вписанной суммы и «выпрыгивания» плашки. */
+/** Длительность акцента вписанной суммы и появления отдельной плашки. */
+private const val EMBEDDED_ACCENT_MS = 120L
 private const val REVEAL_MS = 380L
 
 /**

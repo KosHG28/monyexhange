@@ -1,0 +1,35 @@
+package app.dirhamrub.domain.price
+
+import java.math.BigDecimal
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PriceOcrProfileTest {
+    @Test
+    fun `media class or flagship memory and cores opt into the secondary recognizer`() {
+        assertEquals(PriceOcrProfile.FLAGSHIP, priceOcrProfile(false, 8_000_000_000, 8, 0))
+        assertEquals(PriceOcrProfile.FLAGSHIP, priceOcrProfile(false, 7_000_000_000, 6, 33))
+        assertEquals(PriceOcrProfile.BALANCED, priceOcrProfile(false, 6_000_000_000, 8, 0))
+        assertEquals(PriceOcrProfile.LIGHT, priceOcrProfile(false, 4_000_000_000, 8, 0))
+        assertEquals(PriceOcrProfile.LIGHT, priceOcrProfile(true, 12_000_000_000, 8, 35))
+    }
+
+    @Test
+    fun `lighter devices start fewer OCR requests while retaining full frame discovery`() {
+        assertTrue(PriceOcrProfile.LIGHT.minIntervalMs > PriceOcrProfile.BALANCED.minIntervalMs)
+        assertTrue(PriceOcrProfile.LIGHT.fullScanIntervalMs > 0)
+        assertEquals(0L, PriceOcrProfile.FLAGSHIP.fullScanIntervalMs)
+    }
+
+    @Test
+    fun `second engine must read a complete amount in the active currency format`() {
+        val parser = PriceParser(PriceCurrency.AED)
+        assertEquals(BigDecimal("29.90"), parser.readCroppedAmount("29,90"))
+        assertEquals(BigDecimal("2750.50"), parser.readCroppedAmount("2 750,50"))
+        assertEquals(BigDecimal("25.00"), parser.readCroppedAmount("٢٥٫٠٠"))
+        assertNull(parser.readCroppedAmount("25 AED"))
+        assertNull(parser.readCroppedAmount("25.00 50.00"))
+    }
+}

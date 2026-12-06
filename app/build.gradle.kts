@@ -15,7 +15,7 @@ android {
         targetSdk = 37
         // В CI номер сборки растёт, поэтому каждое новое APK ставится поверх старого.
         versionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull() ?: 1
-        versionName = "1.61.18"
+        versionName = "1.61.19"
         ndk {
             // Только 64-битные телефоны: копия распознавания текста для 32-битных весила 6,8 МБ из 23.
             abiFilters += listOf("arm64-v8a")
@@ -109,6 +109,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.mlkit.vision)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

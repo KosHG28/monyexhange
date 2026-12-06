@@ -1,5 +1,6 @@
 package app.dirhamrub.ui.camera
 
+import android.graphics.Matrix
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
@@ -51,7 +52,7 @@ class PriceLabel(
     val angle: Float = 0f,
     val pivotX: Float = 0f,
     val pivotY: Float = 0f,
-    /** Когда метка впервые появилась (мс, uptime) — вписанная сумма проявляется от этого момента. */
+    /** Когда метка впервые появилась (мс, uptime) — начало анимации плашки или акцента. */
     val shownAt: Long = 0L,
     /** Сумма в итоговой валюте по выбранной карте (или ЦБ) — для карточки, шторки и TalkBack. */
     val homeAmount: BigDecimal?,
@@ -72,8 +73,25 @@ class TagColors(val paperStart: Int, val paperEnd: Int, val ink: Int)
  */
 class SampleTarget(val id: Long, val cx: Float, val cy: Float, val width: Float, val height: Float, val angle: Float)
 
-class LabelFrame(val labels: List<PriceLabel>, val version: Long) {
-    val focus: PriceLabel? get() = labels.firstOrNull { it.focused }
+data class LabelFrame(
+    val labels: List<PriceLabel>,
+    val version: Long,
+    /** An absent pose uses OCR geometry. A null pose means the tracker lost the printed price. */
+    val poses: Map<Long, Matrix?> = emptyMap(),
+) {
+    val focus: PriceLabel? get() = labels.firstOrNull { it.focused && isVisible(it) }
+
+    fun isVisible(label: PriceLabel): Boolean =
+        !label.embedded || !poses.containsKey(label.id) || poses[label.id] != null
+
+    fun bounds(label: PriceLabel, original: Boolean = false): RectF {
+        val rect = RectF(if (original) label.box else label.pill)
+        if (!original && label.embedded && label.angle != 0f) {
+            Matrix().apply { setRotate(label.angle, label.pivotX, label.pivotY) }.mapRect(rect)
+        }
+        if (label.embedded) poses[label.id]?.mapRect(rect)
+        return rect
+    }
 
     companion object {
         val EMPTY = LabelFrame(emptyList(), 0)

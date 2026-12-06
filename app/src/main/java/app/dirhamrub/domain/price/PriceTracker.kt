@@ -1,6 +1,7 @@
 package app.dirhamrub.domain.price
 
 import java.math.BigDecimal
+import kotlin.math.abs
 
 /** Стабильная метка цены для отрисовки. */
 data class TrackedPrice(
@@ -20,12 +21,14 @@ data class TrackedPrice(
     val angle: Float = 0f,
     /** Высота цифр «как на ценнике», сглаженная. */
     val height: Float = box.height,
+    /** This OCR frame saw the price, as opposed to a label held through a missing result. */
+    val observed: Boolean = true,
 )
 
 /**
  * Стабилизирует цены между кадрами:
  * - сопоставляет находку с меткой прошлых кадров по значению и близости (центр или IoU);
- * - сглаживает рамку экспоненциальным средним;
+ * - сглаживает рамку, ускоряя привязку вписанной цены при заметном движении;
  * - показывает метку после [minHits] попаданий из [window] последних кадров;
  * - держит метку [holdMs] после пропажи, во второй половине срока — плавно гасит;
  * - если среди меток есть уверенная цена — догадки (числа без валюты) скрывает;
@@ -74,14 +77,17 @@ class PriceTracker(
         tracks.clear()
     }
 
-    fun update(candidates: List<PriceCandidate>, nowMs: Long): List<TrackedPrice> {
+    fun update(
+        candidates: List<PriceCandidate>, nowMs: Long, alignToPrint: Boolean = false,
+        trackedBoxes: Map<Long, Box> = emptyMap(),
+    ): List<TrackedPrice> {
         for (t in tracks) t.history = (t.history shl 1) and windowMask
 
         val byValue = if (tracks.size >= 8 && candidates.size >= 4) tracks.groupBy { it.value.stripTrailingZeros() } else null
         val matched = HashSet<Track>()
         for (c in candidates.sortedByDescending { it.score }) {
             val eligible = if (byValue == null) tracks else byValue[c.value.stripTrailingZeros()].orEmpty()
-            val track = bestMatch(c, eligible, matched)
+            val track = bestMatch(c, eligible, matched, trackedBoxes)
             if (track == null) {
                 val t = Track(
                     id = nextId++, value = c.value,
@@ -96,16 +102,19 @@ class PriceTracker(
                 tracks += t
                 matched += t
             } else {
-                track.left += smoothing * (c.box.left - track.left)
-                track.top += smoothing * (c.box.top - track.top)
-                track.right += smoothing * (c.box.right - track.right)
-                track.bottom += smoothing * (c.box.bottom - track.bottom)
-                track.extentLeft += smoothing * (c.box.left - c.extent.left - track.extentLeft)
-                track.extentTop += smoothing * (c.box.top - c.extent.top - track.extentTop)
-                track.extentRight += smoothing * (c.extent.right - c.box.right - track.extentRight)
-                track.extentBottom += smoothing * (c.extent.bottom - c.box.bottom - track.extentBottom)
-                track.angle += smoothing * (c.angle - track.angle)
-                track.height += smoothing * (c.height - track.height)
+                val placement = if (alignToPrint && (track.confident || c.confident)) {
+                    placementWeight(track, c)
+                } else smoothing
+                track.left += placement * (c.box.left - track.left)
+                track.top += placement * (c.box.top - track.top)
+                track.right += placement * (c.box.right - track.right)
+                track.bottom += placement * (c.box.bottom - track.bottom)
+                track.extentLeft += placement * (c.box.left - c.extent.left - track.extentLeft)
+                track.extentTop += placement * (c.box.top - c.extent.top - track.extentTop)
+                track.extentRight += placement * (c.extent.right - c.box.right - track.extentRight)
+                track.extentBottom += placement * (c.extent.bottom - c.box.bottom - track.extentBottom)
+                track.angle += placement * (c.angle - track.angle)
+                track.height += placement * (c.height - track.height)
                 track.score += smoothing * (c.score - track.score)
                 track.hasCurrency = track.hasCurrency || c.hasCurrency
                 track.isOld = c.isOld
@@ -129,15 +138,31 @@ class PriceTracker(
         // OCR не всегда видит валюту, и голые числа (артикул, размер) успевали проскочить серыми метками.
         val shown = tracks.filter { it.shown }
         val anyConfident = shown.any { it.confident && !it.isOld }
-        for (t in shown.filter { it.confident || !anyConfident }.sortedWith(compareByDescending<Track> { Integer.bitCount(it.history) }.thenByDescending { it.score })) {
+        val priority = compareBy<Track> {
+            // Два свежих попадания подряд важнее удерживаемой цены на том же месте.
+            if (alignToPrint && it.confident) (it.history and (it.history ushr 1)).countTrailingZeroBits()
+            else Int.SIZE_BITS
+        }.thenByDescending { Integer.bitCount(it.history) }.thenByDescending { it.score }
+        for (t in shown.filter { it.confident || !anyConfident }.sortedWith(priority)) {
             if (visible.none { samePlace(it.box, t.box) }) visible += t
         }
         return visible
             .sortedByDescending { it.score }
             .take(maxLabels)
             .map { t ->
-                TrackedPrice(t.id, t.value, t.box, t.score, t.hasCurrency, t.isOld, alpha(t, nowMs), t.confident, t.extent, t.angle, t.height)
+                TrackedPrice(t.id, t.value, t.box, t.score, t.hasCurrency, t.isOld, alpha(t, nowMs),
+                    t.confident, t.extent, t.angle, t.height, observed = t.lastSeenMs == nowMs)
             }
+    }
+
+    private fun placementWeight(track: Track, candidate: PriceCandidate): Float {
+        val box = candidate.box
+        val drift = maxOf(
+            maxOf(abs(box.left - track.left), abs(box.right - track.right)),
+            maxOf(abs(box.top - track.top), abs(box.bottom - track.bottom)),
+        ) / maxOf(box.height, track.bottom - track.top, 1f)
+        val catchUp = ((drift - 0.08f) / (0.4f - 0.08f)).coerceIn(0f, 1f)
+        return smoothing + (1f - smoothing) * catchUp
     }
 
     /** Одно место кадра: рамки сильно пересекаются или центр одной внутри другой. */
@@ -151,12 +176,14 @@ class PriceTracker(
         return (1f - (missing - fadeStart).toFloat() / (holdMs - fadeStart)).coerceIn(0f, 1f)
     }
 
-    private fun bestMatch(c: PriceCandidate, candidates: List<Track>, taken: Set<Track>): Track? {
+    private fun bestMatch(
+        c: PriceCandidate, candidates: List<Track>, taken: Set<Track>, trackedBoxes: Map<Long, Box>,
+    ): Track? {
         var best: Track? = null
         var bestDistance = Float.MAX_VALUE
         for (t in candidates) {
             if (t in taken || t.value.compareTo(c.value) != 0) continue
-            val box = t.box
+            val box = trackedBoxes[t.id] ?: t.box
             val distance = box.centerDistance(c.box)
             val near = distance <= NEAR_FACTOR * maxOf(box.height, c.box.height)
             if (!near && box.iou(c.box) < MIN_IOU) continue

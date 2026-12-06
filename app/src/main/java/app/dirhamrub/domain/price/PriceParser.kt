@@ -346,6 +346,13 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         return normalized.toBigDecimalOrNull()
     }
 
+    /** A second recognizer reads the cropped amount without the currency or surrounding words. */
+    internal fun readCroppedAmount(text: String): BigDecimal? {
+        val number = text.trim().normalizeOcrNumbers().replace(' ', '\u00A0')
+        if (!currency.number.matches(number) || number.count(Char::isDigit) >= currency.longRunDigits) return null
+        return parseNumber(number)?.takeIf { it in currency.min..currency.max }
+    }
+
     /**
      * Рамка подстроки [start, end) строки: части слов — пропорционально ширине символов. В «179.00DHS»
      * буквы «DHS» шире цифр, а точка уже: по одному числу символов рамка цены съезжала на «D».

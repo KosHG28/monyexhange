@@ -13,6 +13,8 @@ import androidx.camera.core.FocusMeteringAction
 import com.google.mlkit.vision.common.InputImage
 import app.dirhamrub.ui.cards.awaitOwnedTask
 import app.dirhamrub.domain.wallet.Currency
+import app.dirhamrub.domain.price.PriceOcrProfile
+import app.dirhamrub.domain.price.priceOcrProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.camera.core.ImageAnalysis
@@ -20,7 +22,6 @@ import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
@@ -170,17 +171,11 @@ private const val TINY_PRICE = 0.022f
 private const val AUTO_ZOOM = 2f
 private const val AUTO_ZOOM_AFTER_MS = 1500L
 
-/**
- * Мощный телефон: класс производительности медиа Android 13+ (Pixel 6+, Galaxy S22+ и подобные) или, если
- * производитель его не заявил, 8 ГБ памяти и больше на Android 12+.
- */
-private fun isFlagship(context: Context): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-    if (Build.VERSION.MEDIA_PERFORMANCE_CLASS >= Build.VERSION_CODES.TIRAMISU) return true
-    val am = context.getSystemService(ActivityManager::class.java) ?: return false
-    if (am.isLowRamDevice) return false
-    val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-    return info.totalMem >= 7_500_000_000L
+private fun cameraOcrProfile(context: Context): PriceOcrProfile {
+    val manager = context.getSystemService(ActivityManager::class.java)
+    val memory = ActivityManager.MemoryInfo().also { manager?.getMemoryInfo(it) }
+    val mediaClass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.VERSION.MEDIA_PERFORMANCE_CLASS else 0
+    return priceOcrProfile(manager?.isLowRamDevice == true, memory.totalMem, Runtime.getRuntime().availableProcessors(), mediaClass)
 }
 
 /** Высота затемнения под верхними кнопками (без системной панели). */
@@ -279,6 +274,9 @@ private fun CameraContent(
         CameraError(null, onBack)
         return
     }
+    DisposableEffect(pipeline) {
+        onDispose { pipeline.setPaused(true) }
+    }
     val selectedQuote = quote.of(wallet.pick(null)?.id)
     val homePerUnit = selectedQuote?.homePerUnit ?: quote.official
     // Сравнение с самой дешёвой из остальных карт — для карточки фокуса (как на главном экране).
@@ -288,8 +286,13 @@ private fun CameraContent(
         pipeline.setRates(wallet.spend, wallet.home, homePerUnit, quote.official.takeIf { selectedQuote != null })
     }
 
-    // Камера и распознавание: анализ ~720p на отдельном потоке, всегда только последний кадр.
+    // У OCR свой темп. Координаты меток обновляются по свежим кадрам отдельно.
     val executor = analysisExecutor
+    val profile = remember(context) { cameraOcrProfile(context) }
+    val verifier = remember(context, profile) {
+        if (profile == PriceOcrProfile.FLAGSHIP) FlagshipPriceRecognizer(context.applicationContext) else null
+    }
+    DisposableEffect(verifier) { onDispose { verifier?.close() } }
     val recognizerResult = remember(lifecycleOwner) { runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) } }
     val recognizer = recognizerResult.getOrNull()
     if (recognizer == null) {
@@ -300,12 +303,11 @@ private fun CameraContent(
         return
     }
     var bindError by remember { mutableStateOf<Throwable?>(null) }
-    val camera = remember {
+    val camera = remember(context, profile) {
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
             imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-            // Мощный телефон — кадры для распознавания в 1080p: мелкие и далёкие ценники читаются лучше.
-            val analysisSize = if (isFlagship(context)) Size(1920, 1080) else Size(1280, 720)
+            val analysisSize = Size(profile.width, profile.height)
             imageAnalysisResolutionSelector = ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(
@@ -316,16 +318,6 @@ private fun CameraContent(
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                 .build()
         }
-    }
-    fun liveAnalyzer(generation: Long): TagColorAnalyzer {
-        val mlKit = MlKitAnalyzer(listOf(recognizer), ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED, executor) { result ->
-            // Ошибка разбора одного кадра не должна ронять приложение: пропускаем кадр.
-            recoverOcr(TAG) {
-                pipeline.onText(result.getValue(recognizer), SystemClock.uptimeMillis(), generation)
-            }
-        }
-        // Перед распознаванием — цвета ценников вокруг найденных цен, для вписывания сумм.
-        return TagColorAnalyzer(mlKit, pipeline, generation)
     }
     DisposableEffect(lifecycleOwner) {
         onDispose {
@@ -345,13 +337,14 @@ private fun CameraContent(
         onDispose { frozen = null }
     }
     var captured by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(paused, camera, lifecycleOwner) {
+    LaunchedEffect(paused, camera, lifecycleOwner, pipeline) {
         if (!paused) {
             frozen = null
             photoReading = false
             photoError = false
             val generation = pipeline.setPaused(false)
-            camera.setImageAnalysisAnalyzer(executor, liveAnalyzer(generation))
+            val analyzer = LivePriceAnalyzer(recognizer, executor, pipeline, generation, profile, verifier)
+            camera.setImageAnalysisAnalyzer(executor, TagColorAnalyzer(analyzer, pipeline, generation))
             try {
                 camera.bindToLifecycle(lifecycleOwner)
                 bindError = null
@@ -443,7 +436,7 @@ private fun CameraContent(
     var bottomHeight by remember { mutableIntStateOf(0) }
 
     val frame = pipeline.frames.collectAsState()
-    val nothingFound by remember { derivedStateOf { frame.value.labels.isEmpty() } }
+    val nothingFound by remember { derivedStateOf { frame.value.let { current -> current.labels.none(current::isVisible) } } }
     // Новая цена в фокусе (не догадка) — еле заметный щелчок: «поймал». Чаще раза в 0,3 с не щёлкает.
     val haptics = rememberHaptics()
     val focusId by remember { derivedStateOf { frame.value.focus?.takeIf { !it.unsure }?.id } }
@@ -578,10 +571,11 @@ private fun CameraContent(
                             }
                         },
                     ) { p ->
-                        val hit = frame.value.labels.lastOrNull { l ->
-                            (p.x >= l.pill.left - hitSlop && p.x <= l.pill.right + hitSlop &&
-                                p.y >= l.pill.top - hitSlop && p.y <= l.pill.bottom + hitSlop) ||
-                                (p.x >= l.box.left && p.x <= l.box.right && p.y >= l.box.top && p.y <= l.box.bottom)
+                        val current = frame.value
+                        val hit = current.labels.lastOrNull { l ->
+                            if (!current.isVisible(l)) return@lastOrNull false
+                            val pill = current.bounds(l).apply { inset(-hitSlop, -hitSlop) }
+                            pill.contains(p.x, p.y) || current.bounds(l, original = true).contains(p.x, p.y)
                         }
                         if (hit != null) {
                             sheet = hit
@@ -600,7 +594,10 @@ private fun CameraContent(
 
         // Для TalkBack: невидимые кнопки поверх меток (Canvas сам по себе недоступен).
         if (a11y) {
-            for (l in frame.value.labels) {
+            val current = frame.value
+            for (l in current.labels) {
+                if (!current.isVisible(l)) continue
+                val hitBounds = current.bounds(l)
                 val desc = stringResource(
                     if (l.isOld) R.string.camera_label_old_a11y else R.string.camera_label_a11y,
                     Numbers.groupInput(Numbers.exactInput(l.value)),
@@ -611,8 +608,8 @@ private fun CameraContent(
                 with(density) {
                     Box(
                         Modifier
-                            .offset { IntOffset(l.pill.left.roundToInt(), l.pill.top.roundToInt()) }
-                            .size(l.pill.width().toDp(), l.pill.height().toDp())
+                            .offset { IntOffset(hitBounds.left.roundToInt(), hitBounds.top.roundToInt()) }
+                            .size(hitBounds.width().toDp(), hitBounds.height().toDp())
                             .clearAndSetSemantics {
                                 contentDescription = desc
                                 role = Role.Button

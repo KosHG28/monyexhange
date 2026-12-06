@@ -1,0 +1,15 @@
+PaddleOCR PP-OCRv6 small recognition weights
+Copyright Baidu and the applicable PaddleOCR rights holders.
+Distributed under the Apache License, Version 2.0. See LICENSE.txt.
+
+Source: rapidocr 3.10.0, rapidocr/models/PP-OCRv6_rec_small.onnx
+https://pypi.org/project/rapidocr/3.10.0/
+https://github.com/PaddlePaddle/PaddleOCR
+Upstream ONNX SHA-256: 6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884
+
+Modified for Kurs po cheku: stored large initializers in FP16 with FP32
+inference and added readouts for the most likely token and score at each step.
+Packaged ONNX SHA-256: 165667b2579907621d680df9e7e8bcb95dc4bebec5df3f5963eddebff695478f
+
+ONNX Runtime is distributed under the MIT license by Microsoft Corporation.
+See ONNX-Runtime-LICENSE.txt and ONNX-Runtime-ThirdPartyNotices.txt.

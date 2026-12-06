@@ -12,3 +12,6 @@
 -keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.internal.mlkit_**
+
+# ONNX Runtime uses JNI lookup for its Java classes and methods.
+-keep class ai.onnxruntime.** { *; }

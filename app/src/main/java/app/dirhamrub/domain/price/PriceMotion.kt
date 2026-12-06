@@ -1,0 +1,121 @@
+package app.dirhamrub.domain.price
+
+import kotlin.math.abs
+
+/** Small grayscale image and sparse points used to follow print between OCR frames. */
+internal class PriceLuma(val width: Int, val height: Int, val bytes: ByteArray = ByteArray(width * height)) {
+    operator fun get(x: Int, y: Int): Int = bytes[y * width + x].toInt() and 255
+}
+
+internal data class PricePoint(val x: Int, val y: Int)
+internal data class PriceFeature(val origin: PricePoint, val position: PricePoint)
+
+/** Select one textured point in each quadrant of a price. Plain paper is not a tracking target. */
+internal fun priceFeatures(image: PriceLuma, box: Box): List<PriceFeature> = buildList {
+    val left = box.left.toInt().coerceAtLeast(PATCH_RADIUS)
+    val top = box.top.toInt().coerceAtLeast(PATCH_RADIUS)
+    val right = box.right.toInt().coerceAtMost(image.width - PATCH_RADIUS)
+    val bottom = box.bottom.toInt().coerceAtMost(image.height - PATCH_RADIUS)
+    if (right - left < 6 || bottom - top < 6) return@buildList
+    val midX = (left + right) / 2
+    val midY = (top + bottom) / 2
+    for (row in 0..1) for (column in if (row == 0) 0..1 else 1 downTo 0) {
+        val x0 = if (column == 0) left else midX + 1
+        val x1 = if (column == 0) midX else right
+        val y0 = if (row == 0) top else midY + 1
+        val y1 = if (row == 0) midY else bottom
+        var best: PricePoint? = null
+        var strength = MIN_TEXTURE
+        for (y in y0 until y1) for (x in x0 until x1) {
+            var horizontal = 0
+            var vertical = 0
+            for (p in -PATCH_RADIUS..PATCH_RADIUS) {
+                horizontal += abs(image[x + PATCH_RADIUS, y + p] - image[x - PATCH_RADIUS, y + p])
+                vertical += abs(image[x + p, y + PATCH_RADIUS] - image[x + p, y - PATCH_RADIUS])
+            }
+            val score = minOf(horizontal, vertical)
+            if (score > strength) {
+                strength = score
+                best = PricePoint(x, y)
+            }
+        }
+        best?.let { add(PriceFeature(it, it)) }
+    }
+}
+
+/** Find the same textured neighborhoods in the next frame and reject inconsistent motion. */
+internal fun followPrice(
+    previous: PriceLuma,
+    current: PriceLuma,
+    points: List<PriceFeature>,
+    searchRadius: Int,
+    tolerance: Int,
+): List<PriceFeature> {
+    val matches = points.mapNotNull { feature ->
+        val from = feature.position
+        val to = matchPatch(previous, current, from, from, searchRadius) ?: return@mapNotNull null
+        val back = matchPatch(current, previous, to, from, 2) ?: return@mapNotNull null
+        if (abs(back.x - from.x) > 1 || abs(back.y - from.y) > 1) null else feature to to
+    }
+    if (matches.size < 2) return emptyList()
+    val dx = matches.map { (p, to) -> to.x - p.position.x }.sorted()
+    val dy = matches.map { (p, to) -> to.y - p.position.y }.sorted()
+    return matches.mapNotNull { (p, to) ->
+        val withinX = to.x - p.position.x in dx[(dx.size - 1) / 2] - tolerance..dx[dx.size / 2] + tolerance
+        val withinY = to.y - p.position.y in dy[(dy.size - 1) / 2] - tolerance..dy[dy.size / 2] + tolerance
+        p.copy(position = to).takeIf { withinX && withinY }
+    }.takeIf { it.size >= 2 }.orEmpty()
+}
+
+private fun matchPatch(
+    previous: PriceLuma,
+    current: PriceLuma,
+    source: PricePoint,
+    around: PricePoint,
+    radius: Int,
+): PricePoint? {
+    var bestX = around.x
+    var bestY = around.y
+    var brightness = 0
+    var energy = 0
+    for (dy in -PATCH_RADIUS..PATCH_RADIUS) for (dx in -PATCH_RADIUS..PATCH_RADIUS) {
+        val pixel = previous[source.x + dx, source.y + dy]
+        brightness += pixel
+        energy += pixel * pixel
+    }
+    val limit = minOf(MAX_ERROR, (energy * PATCH_AREA - brightness * brightness) * 2 / 3)
+    if (limit == 0) return null
+    var best = limit
+    var closest = Int.MAX_VALUE
+    fun consider(x: Int, y: Int) {
+        if (x !in PATCH_RADIUS until current.width - PATCH_RADIUS ||
+            y !in PATCH_RADIUS until current.height - PATCH_RADIUS) return
+        var sum = 0
+        var squared = 0
+        for (dy in -PATCH_RADIUS..PATCH_RADIUS) for (dx in -PATCH_RADIUS..PATCH_RADIUS) {
+            val delta = previous[source.x + dx, source.y + dy] - current[x + dx, y + dy]
+            sum += delta
+            squared += delta * delta
+        }
+        // Remove uniform brightness shifts caused by exposure changes.
+        val cost = squared * PATCH_AREA - sum * sum
+        val distance = (x - around.x) * (x - around.x) + (y - around.y) * (y - around.y)
+        if (cost < best || cost == best && distance < closest) {
+            best = cost
+            bestX = x
+            bestY = y
+            closest = distance
+        }
+    }
+    consider(around.x, around.y)
+    if (best == 0) return around
+    for (dy in -radius..radius) for (dx in -radius..radius) {
+        consider(around.x + dx, around.y + dy)
+    }
+    return if (best < limit) PricePoint(bestX, bestY) else null
+}
+
+private const val PATCH_RADIUS = 2
+private const val PATCH_AREA = (2 * PATCH_RADIUS + 1) * (2 * PATCH_RADIUS + 1)
+private const val MAX_ERROR = 26 * 26 * PATCH_AREA * PATCH_AREA
+private const val MIN_TEXTURE = 65

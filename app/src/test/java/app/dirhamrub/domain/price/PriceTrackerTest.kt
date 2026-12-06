@@ -82,6 +82,50 @@ class PriceTrackerTest {
     }
 
     @Test
+    fun `вписанная цена догоняет заметный сдвиг и сглаживает дрожание`() {
+        val t = PriceTracker()
+        val initial = cand("10", 0f)
+        t.update(listOf(initial), 0, alignToPrint = true)
+        val first = t.update(listOf(initial), 80, alignToPrint = true).single()
+        val moved = cand("10", 20f).copy(extent = Box(20f, 100f, 166f, 140f))
+        val followed = t.update(listOf(moved), 160, alignToPrint = true).single()
+        assertEquals(first.id, followed.id)
+        assertEquals(moved.box, followed.box)
+        assertEquals(moved.extent, followed.extent)
+
+        val jitter = moved.copy(box = moved.box.copy(left = 22f, right = 122f))
+        val steady = t.update(listOf(jitter), 240, alignToPrint = true).single()
+        assertEquals(20.7f, steady.box.left, 0.01f)
+    }
+
+    @Test
+    fun `новая вписанная цена заменяет прежнюю после двух последовательных кадров`() {
+        val t = PriceTracker()
+        val previous = cand("200", 0f, score = 4f)
+        repeat(4) { t.update(listOf(previous), it * 80L, alignToPrint = true) }
+        val replacement = cand("250", 1f, score = 3f)
+        val pending = t.update(listOf(replacement), 320, alignToPrint = true).single()
+        assertEquals(previous.value, pending.value)
+        val confirmed = t.update(listOf(replacement), 400, alignToPrint = true).single()
+        assertEquals(replacement.value, confirmed.value)
+        val misread = t.update(listOf(previous), 480, alignToPrint = true).single()
+        assertEquals(replacement.value, misread.value)
+    }
+
+    @Test
+    fun `OCR сохраняет метку после дальнего сдвига отслеживаемого ценника`() {
+        val t = PriceTracker()
+        val first = cand("10", 0f)
+        t.update(listOf(first), 0, alignToPrint = true)
+        val id = t.update(listOf(first), 80, alignToPrint = true).single().id
+        val moved = cand("10", 110f)
+        val result = t.update(listOf(moved), 160, alignToPrint = true, trackedBoxes = mapOf(id to moved.box))
+        assertEquals(id, result.single().id)
+        assertEquals(moved.box, result.single().box)
+        assertTrue(result.single().observed)
+    }
+
+    @Test
     fun `удержание и плавное исчезновение`() {
         val t = PriceTracker()
         t.update(listOf(cand("10", 0f)), 0)

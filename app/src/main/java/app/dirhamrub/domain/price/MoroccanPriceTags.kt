@@ -40,7 +40,13 @@ internal fun moroccanPriceTags(blocks: List<OcrBlock>): List<OcrBlock> {
         record(layout, marker)
     }
     val unassigned = digits.filter { it.word !in consumed }
-    for (layout in layoutsWithoutMarker(unassigned)) {
+    val separatePrices = lines.flatMapTo(HashSet()) { line ->
+        line.words.sortedBy { it.box.left }.zipWithNext().filter { (number, unit) ->
+            dhMarker.matches(unit.text.trim()) && number.box.gap(unit.box) <= 0.6f * number.height &&
+                abs(number.box.centerY - unit.box.centerY) <= 0.25f * number.height
+        }.map { (number, _) -> number }
+    }
+    for (layout in layoutsWithoutMarker(unassigned, separatePrices)) {
         if (layout.whole.words.any { it in consumed } || layout.cents.words.any { it in consumed }) continue
         val marker = markers.firstOrNull {
             it.source !in consumed && it.marker.box.gap(layout.cents.box) < 0.3f * layout.whole.height &&
@@ -77,8 +83,9 @@ private data class NumericWord(val word: OcrWord, val text: String, val angle: F
 private data class MarkerColumn(val marker: OcrWord, val angle: Float, val source: OcrWord, val cents: NumericWord? = null)
 
 /** A single ML Kit element can contain both the large and small printed digits. */
-internal fun splitMoroccanDigits(symbols: List<OcrWord>): List<OcrWord>? {
-    if (symbols.size !in 3..6 || symbols.any { it.text.length != 1 || !it.text[0].isDigit() }) return null
+internal fun splitMoroccanDigits(text: String, symbols: List<OcrWord>): List<OcrWord>? {
+    if (symbols.size !in 3..6 || symbols.joinToString("") { it.text } != text ||
+        symbols.any { it.text.length != 1 || !it.text[0].isDigit() }) return null
     val whole = symbols.dropLast(2)
     val cents = symbols.takeLast(2)
     val height = whole.minOf { it.height }
@@ -153,7 +160,7 @@ private fun findLayout(marker: OcrWord, nearby: List<NumericWord>, angle: Float)
 }
 
 /** Without DH, require neighboring columns with a common baseline and visibly different type sizes. */
-private fun layoutsWithoutMarker(digits: List<NumericWord>): List<Layout> {
+private fun layoutsWithoutMarker(digits: List<NumericWord>, separatePrices: Set<OcrWord>): List<Layout> {
     if (digits.size < 2) return emptyList()
     val angles = (listOf(0f, -15f, 15f, -30f, 30f) + digits.map { it.angle }).filter { abs(it) < 50f }.distinct()
     val matches = ArrayList<Layout>()
@@ -166,7 +173,8 @@ private fun layoutsWithoutMarker(digits: List<NumericWord>): List<Layout> {
                 val h = whole.height
                 val gap = cents.left - whole.right
                 if (gap > 0.4f * h) break
-                if (cents.text.length != 2 || cents.height !in 0.2f * h..0.64f * h ||
+                if (cents.text.length != 2 || cents.words.any { it in separatePrices } ||
+                    cents.height !in 0.2f * h..0.64f * h ||
                     cents.y <= whole.y + 0.08f * h || gap < -0.07f * h) continue
                 val baseline = cents.y + cents.height / 2f - whole.y - h / 2f
                 if (abs(baseline) > 0.18f * h) continue

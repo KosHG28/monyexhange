@@ -102,7 +102,8 @@ class MoroccanPriceTagsTest {
         val largeZero = word("0", 252f, 672f, 105f, 174f)
         val smallFirst = word("3", 344f, 711f, 48f, 92f)
         val smallSecond = word("3", 403f, 723f, 48f, 95f)
-        val words = splitMoroccanDigits(listOf(largeOne, largeZero, smallFirst, smallSecond)).orEmpty()
+        val symbols = listOf(largeOne, largeZero, smallFirst, smallSecond)
+        val words = splitMoroccanDigits("1033", symbols).orEmpty()
         val price = parser.parse(listOf(OcrBlock(listOf(OcrLine(words))))).single()
 
         assertEquals(BigDecimal("10.33"), price.value)
@@ -112,6 +113,17 @@ class MoroccanPriceTagsTest {
         assertEquals("10.95", combineSplitPriceReads("10", ",9 5"))
         assertEquals(null, combineSplitPriceReads("10", "9"))
         assertEquals(null, combineSplitPriceReads("10", "950"))
+        assertEquals(null, splitMoroccanDigits("11033", symbols))
+    }
+
+    @Test
+    fun `a neighboring price with its own MAD label stays whole`() {
+        val larger = block(word("27", 268f, 551f, 100f, 76f, 89f))
+        val smaller = OcrBlock(listOf(OcrLine(listOf(
+            word("95", 332f, 596f, 24f, 19f), word("MAD", 364f, 597f, 23f, 16f),
+        ))))
+
+        assertEquals(listOf(BigDecimal("95")), parser.parse(listOf(larger, smaller)).map { it.value })
     }
 
     @Test

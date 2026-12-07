@@ -63,12 +63,12 @@ data class OcrLine(val words: List<OcrWord>, val angle: Float = 0f, val splitPri
  * Ширина наклонённой на [angleDeg] строки «как на ценнике» по ширине её рамки вдоль осей [boxWidth]
  * и высоте букв [height]: рамка = w·cos + h·sin. null — строка почти вертикальная (больше ~72°).
  */
-fun orientedWidth(boxWidth: Float, height: Float, angleDeg: Float): Float? {
+fun orientedWidth(boxWidth: Float, height: Float, angleDeg: Float, minWidth: Float = height): Float? {
     val r = Math.toRadians(kotlin.math.abs(angleDeg).toDouble())
     val c = kotlin.math.cos(r)
     if (c < MIN_COS) return null
     val w = (boxWidth - height * kotlin.math.sin(r)) / c
-    return maxOf(w.toFloat(), height)
+    return maxOf(w.toFloat(), minWidth)
 }
 
 private const val MIN_COS = 0.3

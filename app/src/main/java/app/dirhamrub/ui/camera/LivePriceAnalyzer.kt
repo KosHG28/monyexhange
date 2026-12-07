@@ -176,18 +176,21 @@ internal class LivePriceAnalyzer(
 
     private fun verify(detection: PricePipeline.Detection, transform: Matrix, source: PriceSource, atMs: Long) {
         val secondary = verifier ?: return
-        val candidate = detection.prices.firstOrNull { it.confident && !it.isOld } ?: return
-        val split = candidate.splitPrice
-        val wholeCrop = split?.whole ?: PriceCrop(candidate.box, candidate.height)
-        val input = uprightPrice(wholeCrop, candidate.angle, source, tight = split != null) ?: return
-        val cents = split?.let { uprightPrice(it.cents, candidate.angle, source, tight = true) ?: return }
-        secondary.submit(input, cents) { text ->
-            executor.execute {
-                if (!pipeline.isLive(generation) || transform != sensorToView || detection.parser !== verificationParser) {
-                    return@execute
+        for (candidate in detection.prices) {
+            if (!candidate.confident || candidate.isOld) continue
+            val split = candidate.splitPrice
+            val wholeCrop = split?.whole ?: PriceCrop(candidate.box, candidate.height)
+            val input = uprightPrice(wholeCrop, candidate.angle, source, tight = split != null) ?: continue
+            val cents = if (split == null) null else uprightPrice(split.cents, candidate.angle, source, tight = true) ?: continue
+            secondary.submit(input, cents) { text ->
+                executor.execute {
+                    if (!pipeline.isLive(generation) || transform != sensorToView || detection.parser !== verificationParser) {
+                        return@execute
+                    }
+                    text?.let(detection.parser::readCroppedAmount)?.let { consensus.record(candidate, it, atMs) }
                 }
-                text?.let(detection.parser::readCroppedAmount)?.let { consensus.record(candidate, it, atMs) }
             }
+            return
         }
     }
 
@@ -219,7 +222,8 @@ internal class LivePriceAnalyzer(
 
     private fun uprightPrice(crop: PriceCrop, angle: Float, source: PriceSource, tight: Boolean): PriceInput? {
         val (luma, width, height, viewToCrop) = source
-        val originalWidth = orientedWidth(crop.box.width, crop.height, angle) ?: return null
+        val minWidth = if (tight) crop.height * 0.28f else crop.height
+        val originalWidth = orientedWidth(crop.box.width, crop.height, angle, minWidth) ?: return null
         val horizontal = originalWidth + crop.height * if (tight) 0.12f else 0.28f
         val vertical = crop.height * if (tight) 1.14f else 1.28f
         if (horizontal <= 0f || vertical <= 0f) return null

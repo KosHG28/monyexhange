@@ -37,7 +37,7 @@ object OcrMapper {
                             val bounds = Box(symbolRect.left, symbolRect.top, symbolRect.right, symbolRect.bottom)
                             OcrWord(symbol.text, bounds, glyphHeight(heightOf(symbol.cornerPoints, transform), bounds))
                         }
-                        digitGroups += splitMoroccanDigits(symbols) ?: listOf(word)
+                        digitGroups += splitMoroccanDigits(element.text, symbols) ?: listOf(word)
                     } else digitGroups?.add(word)
                 }
                 if (words.isNotEmpty()) lines += OcrLine(digitGroups ?: words, angleOf(line, words, transform))

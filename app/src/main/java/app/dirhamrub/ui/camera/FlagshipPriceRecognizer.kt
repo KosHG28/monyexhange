@@ -9,8 +9,12 @@ import android.os.PowerManager
 import android.os.SystemClock
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal data class PriceInput(val pixels: FloatArray, val width: Int)
+
+internal enum class PaddleOcrState { WAITING, ACTIVE, PAUSED, UNAVAILABLE }
 
 /** PP-OCRv6 reads one upright price at a time without occupying the camera executor. */
 internal class FlagshipPriceRecognizer(private val context: Context) : AutoCloseable {
@@ -19,11 +23,15 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
     private val busy = AtomicBoolean()
     @Volatile private var closed = false
     @Volatile private var ready = false
+    @Volatile private var failed = false
+    @Volatile private var lastReadAt = -ACTIVE_WINDOW_MS
     @Volatile private var cooldownUntil = 0L
     private var reader: Reader? = null
     private var started = false
     private var checkedAt = -POWER_CHECK_MS
     private var allowed = false
+    private val _status = MutableStateFlow(PaddleOcrState.WAITING)
+    val status = _status.asStateFlow()
 
     private fun warm() {
         started = true
@@ -34,6 +42,8 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
                     Reader(asset)
                 }
                 ready = reader != null
+                failed = !ready
+                if (failed) _status.value = PaddleOcrState.UNAVAILABLE
             }
         }
     }
@@ -42,14 +52,21 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
     @Synchronized
     fun available(): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (closed || busy.get() || now < cooldownUntil) return false
+        if (closed) return false
         if (now - checkedAt >= POWER_CHECK_MS) {
             checkedAt = now
             allowed = power?.isPowerSaveMode != true && (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
                 (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) < PowerManager.THERMAL_STATUS_MODERATE)
         }
-        if (allowed && !started) warm()
-        return allowed && ready
+        val paused = !allowed || now < cooldownUntil
+        if (!paused && !started) warm()
+        _status.value = when {
+            failed -> PaddleOcrState.UNAVAILABLE
+            paused -> PaddleOcrState.PAUSED
+            now - lastReadAt < ACTIVE_WINDOW_MS -> PaddleOcrState.ACTIVE
+            else -> PaddleOcrState.WAITING
+        }
+        return !paused && ready && !busy.get()
     }
 
     @Synchronized
@@ -58,7 +75,14 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
         worker.execute {
             val began = SystemClock.uptimeMillis()
             val text = try {
-                if (closed) null else recoverOcr(TAG) { reader?.read(input) }
+                if (closed) null else recoverOcr(TAG) {
+                    reader?.let {
+                        val result = it.read(input)
+                        lastReadAt = SystemClock.uptimeMillis()
+                        if (!closed) _status.value = PaddleOcrState.ACTIVE
+                        result
+                    }
+                }
             } finally {
                 val now = SystemClock.uptimeMillis()
                 if (now - began > LONG_INFERENCE_MS) cooldownUntil = now + INFERENCE_COOLDOWN_MS
@@ -121,6 +145,7 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
     private companion object {
         const val TAG = "DirhamCamera"
         const val POWER_CHECK_MS = 1_000L
+        const val ACTIVE_WINDOW_MS = 2_000L
         const val LONG_INFERENCE_MS = 180L
         const val INFERENCE_COOLDOWN_MS = 2_500L
         const val MIN_CONFIDENCE = 0.88f

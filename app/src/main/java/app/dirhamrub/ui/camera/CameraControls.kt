@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dirhamrub.R
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
@@ -58,6 +59,7 @@ import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.Wallet
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.CardPalette
+import app.dirhamrub.ui.theme.DarkColors
 import app.dirhamrub.ui.theme.motion
 import java.math.BigDecimal
 import kotlin.math.abs
@@ -129,6 +131,35 @@ internal fun TopToast(text: String?, modifier: Modifier = Modifier) {
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 14.dp, vertical = 8.dp),
     )
+}
+
+@Composable
+internal fun CameraOcrStatus(verifier: FlagshipPriceRecognizer?, modifier: Modifier = Modifier) {
+    val status = verifier?.status?.collectAsStateWithLifecycle()?.value
+    val label = when (status) {
+        PaddleOcrState.WAITING -> R.string.camera_ocr_waiting
+        PaddleOcrState.ACTIVE -> R.string.camera_ocr_active
+        PaddleOcrState.PAUSED -> R.string.camera_ocr_paused
+        PaddleOcrState.UNAVAILABLE -> R.string.camera_ocr_unavailable
+        null -> R.string.camera_ocr_ml_kit
+    }
+    Box(
+        modifier
+            .padding(horizontal = 12.dp)
+            .heightIn(min = 26.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Scrim)
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(label),
+            style = AppTheme.type.label.copy(fontSize = 12.sp),
+            color = if (status == PaddleOcrState.ACTIVE) DarkColors.good else Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 /** Прицел в центре свободной части экрана: цена под ним попадает в фокус. */

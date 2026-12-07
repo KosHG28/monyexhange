@@ -43,4 +43,31 @@ class PriceGeometryTransitionTest {
         transition.retarget(moved, 560_000_000)
         assertFalse(transition.isMoving(560_000_000))
     }
+
+    @Test
+    fun `steady optical motion gets a bounded lead that settles onto the last measured price`() {
+        val transition = PriceGeometryTransition(first, 0)
+        val twiceMoved = moved.mapIndexed { index, value -> value + if (index % 2 == 0) 24f else 8f }.toFloatArray()
+        transition.retarget(moved, 32_000_000, tracked = true)
+        transition.retarget(twiceMoved, 64_000_000, tracked = true)
+
+        assertEquals(24f, transition.at(64_000_000)[0], 0.001f)
+        val ahead = transition.at(96_000_000)[0] - twiceMoved[0]
+        assertTrue(ahead > 0f && ahead <= 5f)
+        assertArrayEquals(twiceMoved, transition.at(116_000_000), 0f)
+        assertFalse(transition.isMoving(116_000_000))
+    }
+
+    @Test
+    fun `OCR geometry and reversed motion do not predict past the measured pose`() {
+        val transition = PriceGeometryTransition(first, 0)
+        transition.retarget(moved, 32_000_000, tracked = true)
+        transition.retarget(first, 64_000_000, tracked = true)
+        assertArrayEquals(first, transition.at(96_000_000), 0f)
+
+        transition.retarget(moved, 96_000_000, tracked = true)
+        val twiceMoved = moved.mapIndexed { index, value -> value + if (index % 2 == 0) 24f else 8f }.toFloatArray()
+        transition.retarget(twiceMoved, 128_000_000)
+        assertArrayEquals(twiceMoved, transition.at(160_000_000), 0f)
+    }
 }

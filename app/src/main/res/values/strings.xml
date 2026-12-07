@@ -186,6 +186,11 @@
     <string name="camera_card_switch">Карта: %1$s. Переключить</string>
     <string name="camera_official">ЦБ</string>
     <string name="camera_unionpay">UnionPay</string>
+    <string name="camera_ocr_ml_kit">Распознавание · ML Kit</string>
+    <string name="camera_ocr_waiting">PaddleOCR · ожидает чтения</string>
+    <string name="camera_ocr_active">PaddleOCR · активен</string>
+    <string name="camera_ocr_paused">PaddleOCR · пауза</string>
+    <string name="camera_ocr_unavailable">PaddleOCR недоступен · ML Kit</string>
     <string name="camera_hint">Наведите на ценник · %1$s</string>
     <string name="camera_paused">Кадр заморожен</string>
     <string name="camera_label_a11y">%1$s %2$s, около %3$s %4$s</string>

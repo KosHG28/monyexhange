@@ -120,6 +120,7 @@ import app.dirhamrub.ui.money.MoneyScreen
 import app.dirhamrub.ui.onboarding.OnboardingScreen
 import app.dirhamrub.ui.settings.SettingsActions
 import app.dirhamrub.ui.settings.SettingsScreen
+import app.dirhamrub.ui.theme.AdaptiveFrameRate
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import java.math.BigDecimal
@@ -725,22 +726,24 @@ fun DirhamApp(
                     }
                 }
             }
-            CameraScreen(
-                wallet = state.wallet.copy(selectedId = state.selectedCard?.id),
-                quote = state.quote,
-                embedded = state.cameraEmbedded,
-                onEmbeddedChange = vm::setCameraEmbedded,
-                onSelectCard = vm::selectCard,
-                onToCalculator = { prices, currency ->
-                    if (editing == null) useTilePrices(prices, currency)
-                    else when (editorExitCheck[0]?.invoke()) {
-                        false -> useTilePrices(prices, currency)
-                        true -> cameraPricesToConfirm = prices to currency
-                        null -> Unit
-                    }
-                },
-                onBack = { cameraFromTile = false },
-            )
+            AdaptiveFrameRate {
+                CameraScreen(
+                    wallet = state.wallet.copy(selectedId = state.selectedCard?.id),
+                    quote = state.quote,
+                    embedded = state.cameraEmbedded,
+                    onEmbeddedChange = vm::setCameraEmbedded,
+                    onSelectCard = vm::selectCard,
+                    onToCalculator = { prices, currency ->
+                        if (editing == null) useTilePrices(prices, currency)
+                        else when (editorExitCheck[0]?.invoke()) {
+                            false -> useTilePrices(prices, currency)
+                            true -> cameraPricesToConfirm = prices to currency
+                            null -> Unit
+                        }
+                    },
+                    onBack = { cameraFromTile = false },
+                )
+            }
         }
     }
     cameraPricesToConfirm?.let { (prices, currency) ->

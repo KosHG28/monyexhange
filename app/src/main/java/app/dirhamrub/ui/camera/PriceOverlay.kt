@@ -6,19 +6,26 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameMillis
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
+import app.dirhamrub.ui.theme.HighFrameRate
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.min
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * Метки цен поверх превью. Фокус (цена ближе к центру) — крупная плашка с хвостиком и уголками «прицела»,
@@ -40,20 +47,42 @@ internal fun PriceOverlay(
     // Часы тикают только во время появления или движения меток.
     val reduceMotion = LocalReduceMotion.current
     val clock = remember { mutableLongStateOf(0L) }
+    var trackingBoost by remember { mutableStateOf(false) }
+    HighFrameRate(followOnDisplay && trackingBoost)
     LaunchedEffect(frame, motion, followOnDisplay, reduceMotion) {
         motion.clear()
+        trackingBoost = false
         if (reduceMotion) return@LaunchedEffect
-        snapshotFlow { if (reveal.value) null else frame.value }.collectLatest { current ->
-            if (current == null) {
-                motion.clear()
-                return@collectLatest
+        val redraw = Channel<Unit>(Channel.CONFLATED)
+        var accentDeadline = 0L
+        var boostUntil = 0L
+        launch {
+            snapshotFlow { if (reveal.value) null else frame.value }.collectLatest { current ->
+                if (current == null) {
+                    motion.clear()
+                    accentDeadline = 0L
+                    boostUntil = 0L
+                    trackingBoost = false
+                    return@collectLatest
+                }
+                if (followOnDisplay && motion.retarget(current, System.nanoTime())) {
+                    boostUntil = SystemClock.uptimeMillis() + 220L
+                    trackingBoost = true
+                }
+                accentDeadline = current.labels.maxOfOrNull {
+                    if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
+                } ?: 0L
+                redraw.trySend(Unit)
+                if (trackingBoost) {
+                    delay((boostUntil - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                    trackingBoost = false
+                }
             }
-            if (followOnDisplay) motion.retarget(current, System.nanoTime())
-            val deadline = current.labels.maxOfOrNull {
-                if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
-            } ?: 0L
-            while (SystemClock.uptimeMillis() < deadline || motion.isMoving(System.nanoTime())) {
-                withFrameMillis { clock.longValue = SystemClock.uptimeMillis() }
+        }
+        // A new camera frame moves the target without cancelling the pending display frame.
+        for (request in redraw) {
+            while (SystemClock.uptimeMillis() < accentDeadline || motion.isMoving(System.nanoTime())) {
+                withFrameNanos { clock.longValue = it }
             }
         }
     }
@@ -100,8 +129,8 @@ internal fun PriceOverlay(
         val current = frame.value
         val labels = current.labels
         if (labels.isEmpty()) return@Canvas
-        val now = maxOf(clock.longValue, SystemClock.uptimeMillis())
-        val nowNs = System.nanoTime()
+        val now = SystemClock.uptimeMillis()
+        val nowNs = maxOf(clock.longValue, System.nanoTime())
         drawIntoCanvas { canvas ->
             val c = canvas.nativeCanvas
             // Сначала обычные плашки, фокус — поверх.

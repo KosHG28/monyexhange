@@ -492,7 +492,11 @@ private fun CameraContent(
 
         // Сверху — ряд кнопок, снизу — зум, карточка цены в фокусе и список: метки туда не ставим.
         // Низ меряется по самой высокой раскладке за сеанс: метки не прыгают, когда карточка появляется.
-        val topReserve = with(density) { (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx()).toFloat() }
+        var ocrStatusHeight by remember { mutableIntStateOf(0) }
+        val topReserve = with(density) {
+            (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx() +
+                if (paused) 0 else maxOf(ocrStatusHeight, 30.dp.roundToPx())).toFloat()
+        }
         val bottomReserve = with(density) {
             maxOf(bottomHeight, WindowInsets.safeDrawing.getBottom(this) + 120.dp.roundToPx()).toFloat()
         }
@@ -664,6 +668,14 @@ private fun CameraContent(
                     modeToastKey++
                 },
             )
+            if (!paused && bindError == null) {
+                CameraOcrStatus(
+                    verifier,
+                    Modifier.align(Alignment.CenterHorizontally)
+                        .onSizeChanged { ocrStatusHeight = it.height }
+                        .padding(bottom = 4.dp),
+                )
+            }
             // Режим камеры: ценники или табло обменника.
             // Короткие подсказки — под кнопками, а не над карточкой: низ экрана не прыгает.
             TopToast(

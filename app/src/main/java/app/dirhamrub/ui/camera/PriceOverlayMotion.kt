@@ -11,18 +11,27 @@ internal class PriceOverlayMotion {
     private val adjusted = FloatArray(6)
     private val rotation = Matrix()
     private val correction = Matrix()
+    private var lastVersion = -1L
 
-    fun clear() = transitions.clear()
+    fun clear() {
+        transitions.clear()
+        lastVersion = -1L
+    }
 
-    fun retarget(frame: LabelFrame, nowNs: Long) {
+    fun retarget(frame: LabelFrame, nowNs: Long): Boolean {
         val active = HashSet<Long>()
+        val sameAnchor = lastVersion == frame.version
+        var moved = false
         for (label in frame.labels) {
             if (!label.embedded || !frame.isVisible(label)) continue
             active += label.id
             corners(frame, label)
-            transitions.getOrPut(label.id) { PriceGeometryTransition(raw, nowNs) }.retarget(raw, nowNs)
+            val transition = transitions.getOrPut(label.id) { PriceGeometryTransition(raw, nowNs) }
+            if (transition.retarget(raw, nowNs, sameAnchor && frame.poses[label.id] != null)) moved = true
         }
         transitions.keys.retainAll(active)
+        lastVersion = frame.version
+        return moved
     }
 
     fun isMoving(nowNs: Long): Boolean = transitions.values.any { it.isMoving(nowNs) }

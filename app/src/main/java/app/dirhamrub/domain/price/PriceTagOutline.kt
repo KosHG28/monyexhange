@@ -50,7 +50,7 @@ internal class PriceTagDetector {
     private var visited = BooleanArray(0)
     private var queue = IntArray(0)
 
-    fun find(image: PriceLuma, region: Box): PriceTagOutline? {
+    fun find(image: PriceLuma, region: Box, price: Box? = null): PriceTagOutline? {
         val left = region.left.toInt().coerceIn(0, image.width)
         val right = region.right.toInt().coerceIn(0, image.width)
         val top = region.top.toInt().coerceIn(0, image.height)
@@ -59,6 +59,8 @@ internal class PriceTagDetector {
         val height = bottom - top
         if (width < 24 || height < 20) return null
         val size = width * height
+        val aimX = price?.centerX ?: region.centerX
+        val aimY = price?.centerY ?: region.centerY
         if (visited.size < size) {
             visited = BooleanArray(size)
             queue = IntArray(size)
@@ -102,6 +104,7 @@ internal class PriceTagDetector {
                 }
                 if (touchesEdge || tail < 105 || tail > size * 0.62f) continue
                 val outline = priceTagOutline(extremes.map { PricePoint(left + it % width, top + it / width) }) ?: continue
+                if (price != null && !outline.coversPrice(price)) continue
                 val bounds = outline.bounds
                 val sides = outline.corners.indices.map { i ->
                     val a = outline.corners[i]
@@ -112,7 +115,7 @@ internal class PriceTagDetector {
                 val down = (sides[1] + sides[3]) / 2f
                 if (minOf(across, down) < 9f || maxOf(across, down) / minOf(across, down) !in 1.15f..5.5f ||
                     tail / (across * down) !in 0.48f..1.28f) continue
-                val aim = hypot(bounds.centerX - region.centerX, bounds.centerY - region.centerY)
+                val aim = hypot(bounds.centerX - aimX, bounds.centerY - aimY)
                 if (aim > maxOf(bounds.width, bounds.height) * 0.8f) continue
                 val score = aim / maxOf(width, height) + abs(0.85f - tail / (across * down)) * 0.14f
                 if (score < bestScore) {
@@ -128,3 +131,6 @@ internal class PriceTagDetector {
         val LEVELS = intArrayOf(156, 185, 210)
     }
 }
+
+internal fun PriceTagOutline.coversPrice(price: Box): Boolean =
+    contains(price) && bounds.width >= price.width * 0.85f && bounds.height >= price.height * 0.85f

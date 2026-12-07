@@ -14,6 +14,8 @@ internal fun moroccanFocusWindow(width: Float, height: Float, top: Float, bottom
 }
 
 /** Extra OCR passes are throttled and stop as soon as the reticle has a readable price. */
+internal data class MoroccanFocusPass(val angle: Float = 0f, val invert: Boolean = false)
+
 internal class MoroccanFocusRetry {
     private var missing = false
     private var lastRetry = -RETRY_INTERVAL_MS
@@ -30,14 +32,17 @@ internal class MoroccanFocusRetry {
         if (found) attempt = 0
     }
 
-    fun nextAngle(nowMs: Long): Float? {
+    fun nextPass(nowMs: Long): MoroccanFocusPass? {
         if (!missing || nowMs - lastRetry < RETRY_INTERVAL_MS) return null
         lastRetry = nowMs
-        return angles[attempt].also { attempt = (attempt + 1) % angles.size }
+        return passes[attempt].also { attempt = (attempt + 1) % passes.size }
     }
 
     private companion object {
         const val RETRY_INTERVAL_MS = 320L
-        val angles = floatArrayOf(0f, -35f, 35f, -45f, 45f)
+        val passes = listOf(
+            MoroccanFocusPass(), MoroccanFocusPass(invert = true),
+            MoroccanFocusPass(-35f), MoroccanFocusPass(35f), MoroccanFocusPass(-45f), MoroccanFocusPass(45f),
+        )
     }
 }

@@ -9,6 +9,7 @@ import app.dirhamrub.domain.price.PriceLuma
 import app.dirhamrub.domain.price.PricePose
 import app.dirhamrub.domain.price.PriceTagDetector
 import app.dirhamrub.domain.price.PriceTagOutline
+import app.dirhamrub.domain.price.coversPrice
 import app.dirhamrub.domain.price.fitPricePose
 import app.dirhamrub.domain.price.followPrice
 import app.dirhamrub.domain.price.priceFeatures
@@ -38,12 +39,14 @@ internal class PriceMotionTracker {
     private val anchors = mutableMapOf<Long, Anchor>()
     private val lost = mutableSetOf<Long>()
     private val tagDetector = PriceTagDetector()
+    private var lastOutlineProbe = -OUTLINE_PROBE_NS
     private var row = ByteArray(0)
 
     fun reset() {
         anchors.clear()
         lost.clear()
         frames.clear()
+        lastOutlineProbe = -OUTLINE_PROBE_NS
     }
 
     fun hasFreshPose(id: Long): Boolean =
@@ -89,12 +92,14 @@ internal class PriceMotionTracker {
             for (x in 0 until width) buffer.bytes[start + x] = row[x * step * plane.pixelStride]
         }
         val current = Frame(image.imageInfo.timestamp, buffer, fromView, toView)
-        frames.lastOrNull()?.let { last ->
-            anchors.entries.removeAll { (id, anchor) ->
-                val expired = !advance(anchor, last, current) && current.timestamp - anchor.lastGoodAt > MOTION_GRACE_NS
-                if (expired) lost += id
-                expired
-            }
+        anchors.entries.removeAll { (id, anchor) ->
+            val lastGood = if (previous?.timestamp == anchor.lastGoodAt) previous
+                else frames.lastOrNull { it.timestamp == anchor.lastGoodAt }
+            val tracked = lastGood != null && (lastGood === previous ||
+                current.timestamp - anchor.lastGoodAt <= MOTION_GRACE_NS) && advance(anchor, lastGood, current)
+            val expired = !tracked && (lastGood == null || current.timestamp - anchor.lastGoodAt > MOTION_GRACE_NS)
+            if (expired) lost += id
+            expired
         }
         current.outline = anchors.values.firstNotNullOfOrNull {
             if (it.usesOutline && it.lastGoodAt == current.timestamp) priceTagOutline(it.features.map(PriceFeature::position)) else null
@@ -103,8 +108,8 @@ internal class PriceMotionTracker {
         return poses()
     }
 
-    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long): Map<Long, Matrix?> {
-        val visible = labels.filter { it.embedded }.associateBy { it.id }
+    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long, findOutline: Boolean): Map<Long, Matrix?> {
+        val visible = labels.filter { !it.unsure && it.homeAmount != null }.associateBy { it.id }
         anchors.keys.retainAll(visible.keys)
         lost.retainAll(visible.keys)
         val sample = frames.indexOfFirst { it.timestamp == timestamp }
@@ -118,7 +123,8 @@ internal class PriceMotionTracker {
             val origin = frames[sample]
             val bounds = RectF(label.frame).also { origin.fromView.mapRect(it) }
             val price = Box(bounds.left, bounds.top, bounds.right, bounds.bottom)
-            val outline = origin.outline?.takeIf { it.contains(price) }
+            val outline = origin.outline?.takeIf { it.coversPrice(price) }
+                ?: if (findOutline && label.focused) findPriceOutline(origin, price) else null
             val outsideText = outline?.trackingPoints(origin.image)
             val features = outsideText ?: priceFeatures(origin.image, price)
             if (features.size < 2) {
@@ -126,14 +132,13 @@ internal class PriceMotionTracker {
                 continue
             }
             val anchor = Anchor(timestamp, origin.fromView, bounds, features, usesOutline = outsideText != null)
-            var tracked = true
+            var lastGood = origin
             for (index in sample + 1 until frames.size) {
-                if (!advance(anchor, frames[index - 1], frames[index])) {
-                    tracked = false
-                    break
-                }
+                val current = frames[index]
+                if (current.timestamp - lastGood.timestamp > MOTION_GRACE_NS) break
+                if (advance(anchor, lastGood, current)) lastGood = current
             }
-            if (tracked) {
+            if ((frames.lastOrNull()?.timestamp ?: timestamp) - lastGood.timestamp <= MOTION_GRACE_NS) {
                 anchors[id] = anchor
                 lost.remove(id)
             } else {
@@ -141,6 +146,15 @@ internal class PriceMotionTracker {
             }
         }
         return poses()
+    }
+
+    private fun findPriceOutline(frame: Frame, price: Box): PriceTagOutline? {
+        if (frame.timestamp - lastOutlineProbe < OUTLINE_PROBE_NS) return null
+        lastOutlineProbe = frame.timestamp
+        val x = maxOf(price.width, price.height) * 1.15f
+        val y = maxOf(price.height * 2.4f, price.width * 0.45f)
+        val region = Box(price.left - x, price.top - y, price.right + x, price.bottom + y)
+        return tagDetector.find(frame.image, region, price)?.also { frame.outline = it }
     }
 
     private fun fallBackToOcr(id: Long, freshGeometry: Boolean, failedReplay: Boolean = false) {
@@ -157,17 +171,20 @@ internal class PriceMotionTracker {
         val gapMs = (current.timestamp - previous.timestamp) / 1_000_000L
         val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
         val tolerance = if (anchor.usesOutline) 8 else (minOf(anchor.bounds.width(), anchor.bounds.height()) * 0.18f).toInt().coerceIn(2, 5)
-        anchor.features = followPrice(previous.image, current.image, anchor.features, radius, tolerance)
-        if (anchor.features.size < 2) return false
-        anchor.pose = fitPricePose(anchor.features, anchor.bounds.centerX(), anchor.bounds.centerY(), anchor.pose)
+        val features = followPrice(previous.image, current.image, anchor.features, radius, tolerance)
+        if (features.size < 2) return false
+        anchor.features = features
+        anchor.pose = fitPricePose(features, anchor.bounds.centerX(), anchor.bounds.centerY(), anchor.pose)
         anchor.lastGoodAt = current.timestamp
         return true
     }
 
     private fun poses(): Map<Long, Matrix?> {
-        val latest = frames.lastOrNull() ?: return emptyMap()
         return buildMap {
-            for ((id, anchor) in anchors) put(id, warp(anchor, latest))
+            for ((id, anchor) in anchors) {
+                val frame = frames.lastOrNull { it.timestamp == anchor.lastGoodAt } ?: continue
+                put(id, warp(anchor, frame))
+            }
             for (id in lost) put(id, null)
         }
     }
@@ -211,5 +228,6 @@ internal class PriceMotionTracker {
         const val MAX_FRAME_GAP_NS = 180_000_000L
         const val MAX_UNCONFIRMED_NS = 850_000_000L
         const val MOTION_GRACE_NS = 80_000_000L
+        const val OUTLINE_PROBE_NS = 320_000_000L
     }
 }

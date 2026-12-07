@@ -8,8 +8,17 @@ internal enum class PriceOcrProfile(
 ) {
     FLAGSHIP(1920, 1080, 0, 0),
     BALANCED(1280, 720, 65, 360),
-    LIGHT(960, 540, 125, 520),
+    LIGHT(960, 540, 125, 520);
+
+    fun readIntervalMs(hasMotion: Boolean): Long =
+        if (hasMotion) maxOf(minIntervalMs, 90L) else minIntervalMs
+
+    fun scanIntervalMs(hasMotion: Boolean): Long =
+        if (hasMotion) maxOf(fullScanIntervalMs, 420L) else fullScanIntervalMs
 }
+
+internal fun useNativePriceRead(hasMotion: Boolean, prefersNative: Boolean, missedReads: Int, canProbe: Boolean): Boolean =
+    !hasMotion && (prefersNative || missedReads >= 2 && canProbe)
 
 internal fun priceOcrProfile(
     lowRam: Boolean, memoryBytes: Long, processors: Int, mediaClass: Int,

@@ -21,6 +21,23 @@ class PriceTagOutlineTest {
     }
 
     @Test
+    fun `a recognized price selects its own label over the nearer shelf label`() {
+        val nearer = listOf(PricePoint(56, 23), PricePoint(111, 23), PricePoint(111, 51), PricePoint(56, 51))
+        val target = listOf(PricePoint(111, 67), PricePoint(152, 64), PricePoint(154, 88), PricePoint(112, 90))
+        val image = tag(nearer)
+        val second = tag(target)
+        for (i in image.bytes.indices) {
+            if (second.bytes[i] != 43.toByte()) image.bytes[i] = second.bytes[i]
+        }
+        val region = Box(5f, 4f, 159f, 112f)
+        val detector = PriceTagDetector()
+
+        assertEquals(nearer, detector.find(image, region)?.corners)
+        assertEquals(target, detector.find(image, region, Box(117f, 74f, 149f, 85f))?.corners)
+        assertNull(detector.find(image, region, Box(87f, 74f, 157f, 85f)))
+    }
+
+    @Test
     fun `the label follows its corners after a translation`() {
         val first = listOf(PricePoint(47, 42), PricePoint(112, 31), PricePoint(122, 76), PricePoint(51, 86))
         val second = first.map { PricePoint(it.x + 5, it.y - 3) }

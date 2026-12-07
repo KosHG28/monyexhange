@@ -27,19 +27,20 @@ class MoroccanFocusTest {
     }
 
     @Test
-    fun `crop retries are limited alternate angles and stop when a price is found`() {
+    fun `crop retries invert dark tags before rotating and stop after a price is found`() {
         val retry = MoroccanFocusRetry()
-        assertNull(retry.nextAngle(0))
+        assertNull(retry.nextPass(0))
         retry.observed(false)
-        assertEquals(0f, retry.nextAngle(10))
-        assertNull(retry.nextAngle(310))
-        assertEquals(-35f, retry.nextAngle(330))
-        assertEquals(35f, retry.nextAngle(650))
+        assertEquals(MoroccanFocusPass(), retry.nextPass(10))
+        assertNull(retry.nextPass(310))
+        assertEquals(MoroccanFocusPass(invert = true), retry.nextPass(330))
+        assertEquals(MoroccanFocusPass(-35f), retry.nextPass(650))
+        assertEquals(MoroccanFocusPass(35f), retry.nextPass(970))
         retry.observed(true)
-        assertNull(retry.nextAngle(1000))
+        assertNull(retry.nextPass(1000))
         retry.observed(false)
-        assertEquals(0f, retry.nextAngle(1001))
+        assertEquals(MoroccanFocusPass(), retry.nextPass(1290))
         retry.restart()
-        assertEquals(0f, retry.nextAngle(1020))
+        assertEquals(MoroccanFocusPass(), retry.nextPass(1300))
     }
 }

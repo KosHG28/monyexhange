@@ -12,10 +12,12 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.MoroccanFocusPass
 import app.dirhamrub.domain.price.MoroccanFocusRetry
 import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceCrop
 import app.dirhamrub.domain.price.PriceOcrProfile
+import app.dirhamrub.domain.price.useNativePriceRead
 import app.dirhamrub.domain.price.PriceParser
 import app.dirhamrub.domain.price.PriceReadingConsensus
 import app.dirhamrub.domain.price.orientedWidth
@@ -55,9 +57,8 @@ internal class LivePriceAnalyzer(
     private var verificationTransform: Matrix? = null
     private var lastVerificationSample = -VERIFY_INTERVAL_MS
     private var missedReads = 0
-    private var useNativeInput = false
+    private var prefersNative = false
     private var lastNativeProbe = -NATIVE_PROBE_INTERVAL_MS
-    private var lastNativeResult = -NATIVE_TRACKING_INTERVAL_MS
     private data class PriceSource(val luma: ByteArray, val width: Int, val height: Int, val viewToPixels: Matrix)
     private data class NativeRead(
         val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>,
@@ -78,10 +79,10 @@ internal class LivePriceAnalyzer(
             val confident = detection.prices.any { it.confident }
             if (pipeline.readsMoroccanTags()) focusRetry.observed(confident)
             // Some camera stacks work better on their native media image. Keep the successful path for this session.
-            if (confident) useNativeInput = true
+            prefersNative = confident
+            if (confident) missedReads = 0 else missedReads++
             publish(detection, request.timestamp, request.boxes, request.aimRevision)
             request.verificationSource?.let { verify(detection, request.transform, it, request.began, request.aimRevision) }
-            lastNativeResult = SystemClock.uptimeMillis()
         }
     }
 
@@ -107,8 +108,7 @@ internal class LivePriceAnalyzer(
                 consensus.reset()
             }
             var tracked = false
-            val tracksPrint = pipeline.tracksPrint()
-            if (tracksPrint) {
+            if (pipeline.tracksMotion()) {
                 val poses = recoverOcr(TAG) { motion.next(image, toView) }
                 if (poses != null) {
                     pipeline.setMotion(generation, poses)
@@ -119,21 +119,18 @@ internal class LivePriceAnalyzer(
             }
             val now = SystemClock.uptimeMillis()
             if (nativeRead?.let { now - it.began >= NATIVE_PROBE_INTERVAL_MS } == true) nativeRead = null
-            // Native ML Kit holds the camera image. Leave time for cheap positioning frames once the price is locked.
-            if (useNativeInput && tracked && (now - lastRead < NATIVE_TRACKING_INTERVAL_MS ||
-                    now - lastNativeResult < NATIVE_TRACKING_GAP_MS)) return
-            if (!reading && nativeRead == null && now - lastRead >= profile.minIntervalMs) {
-                val focusAngle = if (pipeline.readsMoroccanTags()) focusRetry.nextAngle(now) else null
-                if (focusAngle == 0f && !tracksPrint) recoverOcr(TAG) { motion.next(image, toView) }
-                if (focusAngle != null && recoverOcr(TAG) { recognize(image, toView, now, revision, focusAngle) } == true) return
-                if (useNativeInput || missedReads >= 2 && now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS) {
+            if (!reading && nativeRead == null && now - lastRead >= profile.readIntervalMs(tracked)) {
+                val focusPass = if (pipeline.readsMoroccanTags()) focusRetry.nextPass(now) else null
+                if (focusPass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, tracked, focusPass) } == true) return
+                // Only use camera-owned images to reacquire a price. Detached input releases the camera frame immediately.
+                if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS)) {
                     val source = if (reserveVerificationSample(now)) recoverOcr(TAG) { copyNativeLuma(image, toView) } else null
                     nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes(), source, revision)
                     lastNativeProbe = now
                     lastRead = now
                     handedToCameraX = recoverOcr(TAG) { nativeAnalyzer.analyze(image); true } == true
                     if (!handedToCameraX) nativeRead = null
-                } else if (recoverOcr(TAG) { recognize(image, toView, now, revision) } != true) {
+                } else if (recoverOcr(TAG) { recognize(image, toView, now, revision, tracked) } != true) {
                     missedReads++
                 }
             }
@@ -142,15 +139,17 @@ internal class LivePriceAnalyzer(
         }
     }
 
-    private fun recognize(image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long, focusAngle: Float? = null): Boolean {
+    private fun recognize(
+        image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long, tracked: Boolean, focusPass: MoroccanFocusPass? = null,
+    ): Boolean {
         val info = image.imageInfo
         val timestamp = info.timestamp
         val trackedBoxes = pipeline.trackedBoxes()
         val rotation = info.rotationDegrees
         val viewToImage = viewToBuffer(image, sensorToView) ?: return false
-        val focus = if (focusAngle != null) pipeline.moroccanFocusRegion() ?: return false else null
-        val outline = if (focus != null && focusAngle == 0f) motion.findTagInView(focus) else null
-        val region = if (focus == null) scanRegion(image, viewToImage, now) else {
+        val focus = if (focusPass != null) pipeline.moroccanFocusRegion() ?: return false else null
+        val outline = if (focus != null && focusPass == MoroccanFocusPass()) motion.findTagInView(focus) else null
+        val region = if (focus == null) scanRegion(image, viewToImage, now, tracked) else {
             val area = outline?.let(::tagCrop) ?: RectF(focus.left, focus.top, focus.right, focus.bottom)
             boundedRegion(image, viewToImage, area) ?: return false
         }
@@ -163,19 +162,19 @@ internal class LivePriceAnalyzer(
         val rotated = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val planeToRect = outline?.let { straightenTag(it, viewToCrop, rotated) }
         val bufferToRotated = planeToRect ?: Matrix().apply {
-            setRotate(rotation + (focusAngle ?: 0f))
+            setRotate(rotation + (focusPass?.angle ?: 0f))
             mapRect(rotated)
             postTranslate(-rotated.left, -rotated.top)
         }
-        val scale = if (focusAngle == null) 1f else (1_120f / maxOf(rotated.width(), rotated.height())).coerceIn(0.8f, 1.45f)
-        if (focusAngle != null) bufferToRotated.postScale(scale, scale)
+        val scale = if (focusPass == null) 1f else (1_120f / maxOf(rotated.width(), rotated.height())).coerceIn(0.8f, 1.45f)
+        if (focusPass != null) bufferToRotated.postScale(scale, scale)
         val transform = Matrix()
         if (!bufferToRotated.invert(transform)) return false
         transform.postConcat(cropToView)
-        val enhanced = if (focusAngle != null) {
+        val enhanced = if (focusPass != null) {
             if (focusLuma.size != width * height) focusLuma = ByteArray(width * height)
             copyPlane(image.planes[0], crop.left, crop.top, width, height, 0, width, 1, destination = focusLuma)
-            enhancedFocus(width, height, rotated, scale, bufferToRotated)
+            enhancedFocus(width, height, rotated, scale, bufferToRotated, focusPass.invert)
         } else null
         val task = try {
             val input = if (enhanced != null) InputImage.fromBitmap(enhanced, 0) else {
@@ -200,7 +199,10 @@ internal class LivePriceAnalyzer(
                     val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
                     val found = detection.prices.any { it.confident }
                     if (pipeline.readsMoroccanTags()) focusRetry.observed(found)
-                    if (found) missedReads = 0 else {
+                    if (found) {
+                        missedReads = 0
+                        prefersNative = false
+                    } else {
                         missedReads++
                         if (region != null) lastFullScan = -1_000L
                     }
@@ -253,12 +255,12 @@ internal class LivePriceAnalyzer(
         val now = SystemClock.uptimeMillis()
         val prices = if (verifier == null) detection.prices else detection.prices.map { consensus.apply(it, now) }
         pipeline.onPrices(detection.copy(prices = prices), now, generation, trackedBoxes, revision) { labels, fresh ->
-            motion.sync(labels, fresh, timestamp)
+            motion.sync(labels, fresh, timestamp, findOutline = pipeline.readsMoroccanTags())
         }
     }
 
-    private fun scanRegion(image: ImageProxy, viewToImage: Matrix, now: Long): Rect? {
-        if (now - lastFullScan >= profile.fullScanIntervalMs) return null
+    private fun scanRegion(image: ImageProxy, viewToImage: Matrix, now: Long, tracked: Boolean): Rect? {
+        if (now - lastFullScan >= profile.scanIntervalMs(tracked)) return null
         val area = pipeline.singlePriceRegion() ?: return null
         return boundedRegion(image, viewToImage, area)?.takeIf { it.width() * it.height() <= image.width * image.height * 0.65f }
     }
@@ -304,7 +306,7 @@ internal class LivePriceAnalyzer(
         return matrix
     }
 
-    private fun enhancedFocus(width: Int, height: Int, rotated: RectF, scale: Float, transform: Matrix): Bitmap {
+    private fun enhancedFocus(width: Int, height: Int, rotated: RectF, scale: Float, transform: Matrix, invert: Boolean): Bitmap {
         val histogram = IntArray(256)
         for (i in focusLuma.indices step 16) histogram[focusLuma[i].toInt() and 255]++
         val cutoff = (focusLuma.size / 16 * 0.04f).roundToInt()
@@ -316,7 +318,8 @@ internal class LivePriceAnalyzer(
         while (high < cutoff && last > 0) high += histogram[--last]
         val range = last - first
         val levels = IntArray(256) { value ->
-            val gray = if (range in 34..232) ((value - first) * 255 / range).coerceIn(0, 255) else value
+            val level = if (range in 34..232) ((value - first) * 255 / range).coerceIn(0, 255) else value
+            val gray = if (invert) 255 - level else level
             0xff000000.toInt() or (gray * 0x010101)
         }
         if (focusPixels.size != focusLuma.size) focusPixels = IntArray(focusLuma.size)
@@ -443,7 +446,5 @@ internal class LivePriceAnalyzer(
         const val TAG = "DirhamCamera"
         const val VERIFY_INTERVAL_MS = 250L
         const val NATIVE_PROBE_INTERVAL_MS = 1_200L
-        const val NATIVE_TRACKING_INTERVAL_MS = 95L
-        const val NATIVE_TRACKING_GAP_MS = 34L
     }
 }

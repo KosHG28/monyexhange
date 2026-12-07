@@ -139,16 +139,16 @@ internal fun PriceOverlay(
                     val l = labels[i]
                     if (l.focused != (pass == 1) || !current.isVisible(l)) continue
                     val a = (l.alpha * 255f).toInt().coerceIn(0, 255)
+                    val pose = current.poses[l.id]
+                    val correction = if (followOnDisplay) motion.correction(current, l, nowNs) else null
+                    val transformed = correction != null || pose != null
+                    if (transformed) {
+                        c.save()
+                        if (correction != null) c.concat(correction)
+                        if (pose != null) c.concat(pose)
+                    }
                     if (l.embedded) {
                         val accent = if (reduceMotion) 1f else ((now - l.shownAt) / EMBEDDED_ACCENT_MS.toFloat()).coerceIn(0f, 1f)
-                        val pose = current.poses[l.id]
-                        val correction = if (followOnDisplay) motion.correction(current, l, nowNs) else null
-                        val transformed = correction != null || pose != null
-                        if (transformed) {
-                            c.save()
-                            if (correction != null) c.concat(correction)
-                            if (pose != null) c.concat(pose)
-                        }
                         drawEmbedded(c, l, a, paints, accent)
                         if (transformed) c.restore()
                         continue
@@ -200,6 +200,7 @@ internal fun PriceOverlay(
                     text.alpha = pa
                     c.drawText(l.text, l.textX, l.textY, text)
                     if (popping) c.restore()
+                    if (transformed) c.restore()
                 }
             }
         }

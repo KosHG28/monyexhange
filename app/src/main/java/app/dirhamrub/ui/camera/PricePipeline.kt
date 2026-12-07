@@ -201,7 +201,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun isLive(generation: Long): Boolean = synchronized(this) { !paused && generation == photoGeneration }
 
-    fun tracksPrint(): Boolean = embedded && homePerUnit != null
+    internal fun tracksMotion(): Boolean = homePerUnit != null
 
     fun readsMoroccanTags(): Boolean = spend == Currency.MAD
 
@@ -225,10 +225,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
     fun singlePriceRegion(): RectF? {
         val frame = _frames.value
         val label = frame.labels.singleOrNull { !it.unsure && frame.isVisible(it) } ?: return null
-        return RectF(label.frame).apply {
-            frame.poses[label.id]?.mapRect(this)
-            inset(-width() * 0.45f, -height() * 1.35f)
-        }
+        return frame.bounds(label, original = true).apply { inset(-width() * 0.75f, -height() * 1.55f) }
     }
 
     fun trackedBoxes(): Map<Long, Box> = buildMap {
@@ -242,7 +239,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun setMotion(generation: Long, poses: Map<Long, Matrix?>) {
         synchronized(this) {
-            if (paused || generation != photoGeneration || !embedded) return
+            if (paused || generation != photoGeneration || !tracksMotion()) return
             val frame = _frames.value
             if (frame.labels.isEmpty()) return
             val updated = frameInViewport(frame, poses)
@@ -273,7 +270,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
     ) {
         synchronized(this) {
             if (paused || generation != photoGeneration || result.parser !== parser || aimRevision != tagAimRevision()) return
-            lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksPrint(), trackedBoxes = trackedBoxes)
+            lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksMotion(), trackedBoxes = trackedBoxes)
             lastNowMs = nowMs
             publish(motion)
         }
@@ -415,7 +412,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             )
         }
         val poses = when {
-            labels.none { it.embedded } -> emptyMap()
+            paused || labels.none { !it.unsure && it.homeAmount != null } -> emptyMap()
             motion == null -> _frames.value.poses
             else -> motion(labels, lastTracked.filter { it.observed }.mapTo(HashSet()) { it.id })
         }
@@ -428,12 +425,25 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val visible = poses.toMutableMap()
         val outside = if (focus != null) HashSet<Long>() else null
         val area = RectF()
+        val center = FloatArray(2)
         for (label in frame.labels) {
             val pose = poses[label.id]
             if (pose == null && focus == null) continue
             area.set(label.box)
             pose?.mapRect(area)
-            if (pose != null && !area.intersects(0f, 0f, viewWidth, viewHeight)) visible[label.id] = null
+            if (pose != null) {
+                if (!area.intersects(0f, 0f, viewWidth, viewHeight)) {
+                    visible[label.id] = null
+                } else if (!label.embedded) {
+                    center[0] = label.box.centerX()
+                    center[1] = label.box.centerY()
+                    pose.mapPoints(center)
+                    // Above-price bubbles follow the print while their own text stays horizontal.
+                    visible[label.id] = Matrix().apply {
+                        setTranslate(center[0] - label.box.centerX(), center[1] - label.box.centerY())
+                    }
+                }
+            }
             if (focus != null && !focus.contains(area.centerX(), area.centerY())) outside?.add(label.id)
         }
         return frame.copy(poses = visible, outsideFocus = outside.orEmpty())

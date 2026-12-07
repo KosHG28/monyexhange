@@ -2,6 +2,7 @@ package app.dirhamrub.domain.price
 
 import java.math.BigDecimal
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,6 +22,17 @@ class PriceOcrProfileTest {
         assertTrue(PriceOcrProfile.LIGHT.minIntervalMs > PriceOcrProfile.BALANCED.minIntervalMs)
         assertTrue(PriceOcrProfile.LIGHT.fullScanIntervalMs > 0)
         assertEquals(0L, PriceOcrProfile.FLAGSHIP.fullScanIntervalMs)
+    }
+
+    @Test
+    fun `a tracked price leaves camera frames free for motion even after a native read succeeded`() {
+        assertFalse(useNativePriceRead(hasMotion = true, prefersNative = true, missedReads = 3, canProbe = true))
+        assertTrue(useNativePriceRead(hasMotion = false, prefersNative = true, missedReads = 0, canProbe = false))
+        assertTrue(useNativePriceRead(hasMotion = false, prefersNative = false, missedReads = 2, canProbe = true))
+        assertFalse(useNativePriceRead(hasMotion = false, prefersNative = false, missedReads = 2, canProbe = false))
+        assertEquals(90L, PriceOcrProfile.FLAGSHIP.readIntervalMs(hasMotion = true))
+        assertEquals(420L, PriceOcrProfile.FLAGSHIP.scanIntervalMs(hasMotion = true))
+        assertEquals(125L, PriceOcrProfile.LIGHT.readIntervalMs(hasMotion = true))
     }
 
     @Test

@@ -23,7 +23,7 @@ internal class PriceOverlayMotion {
         val sameAnchor = lastVersion == frame.version
         var moved = false
         for (label in frame.labels) {
-            if (!label.embedded || !frame.isVisible(label)) continue
+            if (label.unsure || label.homeAmount == null || !frame.isVisible(label)) continue
             active += label.id
             corners(frame, label)
             val transition = transitions.getOrPut(label.id) { PriceGeometryTransition(raw, nowNs) }
@@ -38,11 +38,16 @@ internal class PriceOverlayMotion {
 
     /** Correct the current drawing geometry toward the same label's interpolated screen position. */
     fun correction(frame: LabelFrame, label: PriceLabel, nowNs: Long): Matrix? {
-        if (!label.embedded) return null
         val transition = transitions[label.id] ?: return null
         corners(frame, label)
         transition.sample(nowNs, adjusted)
         if (adjusted.contentEquals(raw)) return null
+        if (!label.embedded) return correction.apply {
+            setTranslate(
+                (adjusted[0] + adjusted[6] - raw[0] - raw[6]) / 2f,
+                (adjusted[1] + adjusted[7] - raw[1] - raw[7]) / 2f,
+            )
+        }
         return correction.takeIf { it.setPolyToPoly(raw, 0, adjusted, 0, 4) || it.setPolyToPoly(raw, 0, adjusted, 0, 3) }
     }
 
@@ -59,7 +64,7 @@ internal class PriceOverlayMotion {
         raw[5] = rect.bottom
         raw[6] = rect.right
         raw[7] = rect.bottom
-        if (label.angle != 0f) {
+        if (label.embedded && label.angle != 0f) {
             rotation.setRotate(label.angle, label.pivotX, label.pivotY)
             rotation.mapPoints(raw)
         }

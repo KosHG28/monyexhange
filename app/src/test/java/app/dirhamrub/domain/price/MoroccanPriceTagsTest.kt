@@ -41,6 +41,19 @@ class MoroccanPriceTagsTest {
     }
 
     @Test
+    fun `market board with wide panels and DH over the last digit reads 16 95`() {
+        val blocks = listOf(
+            block(word("1", 173f, 550f, 24f, 130f)),
+            block(word("6", 254f, 550f, 52f, 135f)),
+            block(word("dh", 355f, 476f, 33f, 48f)),
+            block(word("9", 310f, 583f, 24f, 64f)),
+            block(word("5", 357f, 579f, 26f, 65f)),
+        )
+
+        assertEquals(BigDecimal("16.95"), parser.parse(blocks).single().value)
+    }
+
+    @Test
     fun `a rotated tag retains zero centimes and its angle`() {
         val angle = 33f
         val rotation = Math.toRadians(angle.toDouble())
@@ -63,6 +76,23 @@ class MoroccanPriceTagsTest {
         val result = parser.parse(blocks).single()
         assertEquals(BigDecimal("12.00"), result.value)
         assertEquals(angle, result.angle, 0f)
+    }
+
+    @Test
+    fun `a steep shelf tag can recover 28 75 without an angle reported by the reader`() {
+        val angle = 45f
+        val rotation = Math.toRadians(angle.toDouble())
+        val cos = cos(rotation).toFloat()
+        val sin = sin(rotation).toFloat()
+        val blocks = tag("28", "75").map { block ->
+            val token = block.lines.single().words.single()
+            val dx = token.box.centerX - 335f
+            val dy = token.box.centerY - 619f
+            block(word(token.text, 335f + dx * cos - dy * sin, 619f + dx * sin + dy * cos,
+                token.box.width * cos + token.height * sin, token.height, token.height * cos + token.box.width * sin))
+        }
+
+        assertEquals(BigDecimal("28.75"), parser.parse(blocks).single().value)
     }
 
     @Test

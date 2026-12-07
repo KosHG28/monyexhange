@@ -78,11 +78,12 @@ data class LabelFrame(
     val version: Long,
     /** An absent pose uses OCR geometry. A null pose suppresses an inline label whose position is unknown. */
     val poses: Map<Long, Matrix?> = emptyMap(),
+    val outsideFocus: Set<Long> = emptySet(),
 ) {
-    val focus: PriceLabel? get() = labels.firstOrNull { it.focused }
+    val focus: PriceLabel? get() = labels.firstOrNull { it.focused && it.id !in outsideFocus }
 
     fun isVisible(label: PriceLabel): Boolean =
-        !label.embedded || !poses.containsKey(label.id) || poses[label.id] != null
+        label.id !in outsideFocus && (!label.embedded || !poses.containsKey(label.id) || poses[label.id] != null)
 
     fun bounds(label: PriceLabel, original: Boolean = false): RectF {
         val rect = RectF(if (original) label.box else label.pill)

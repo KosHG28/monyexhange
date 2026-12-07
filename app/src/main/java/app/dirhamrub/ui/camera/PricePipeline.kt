@@ -18,6 +18,7 @@ import app.dirhamrub.domain.price.PriceTracker
 import app.dirhamrub.domain.price.TrackedPrice
 import app.dirhamrub.domain.price.orientedWidth
 import app.dirhamrub.domain.price.livePriceBlocks
+import app.dirhamrub.domain.price.moroccanFocusWindow
 import app.dirhamrub.domain.price.photoPrices
 import app.dirhamrub.domain.wallet.Currency
 import com.google.mlkit.vision.text.Text
@@ -200,6 +201,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun readsMoroccanTags(): Boolean = spend == Currency.MAD
 
+    fun moroccanFocusRegion(): Box? = moroccanFocusWindow(viewWidth, viewHeight, topInset, bottomInset)
+
     fun singlePriceRegion(): RectF? {
         val frame = _frames.value
         val label = frame.labels.singleOrNull { !it.unsure && frame.isVisible(it) } ?: return null
@@ -223,8 +226,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
             if (paused || generation != photoGeneration || !embedded) return
             val frame = _frames.value
             if (frame.labels.isEmpty()) return
-            val visible = posesInViewport(frame.labels, poses)
-            if (frame.poses != visible) _frames.value = frame.copy(poses = visible)
+            val updated = frameInViewport(frame, poses)
+            if (frame != updated) _frames.value = updated
         }
     }
 
@@ -240,7 +243,9 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val height = viewHeight
         val bounds = if (width > 0f && height > 0f) Box(0f, 0f, width, height) else null
         val prices = activeParser.parse(livePriceBlocks(blocks, spend), bounds)
-        return Detection(activeParser, if (spend == Currency.MAD) prices.filter { it.confident } else prices)
+        if (spend != Currency.MAD) return Detection(activeParser, prices)
+        val focus = moroccanFocusRegion()
+        return Detection(activeParser, prices.filter { it.confident && focus?.contains(it.box.centerX, it.box.centerY) == true })
     }
 
     internal fun onPrices(
@@ -394,20 +399,24 @@ class PricePipeline(private val metrics: LabelMetrics) {
             motion == null -> _frames.value.poses
             else -> motion(labels, lastTracked.filter { it.observed }.mapTo(HashSet()) { it.id })
         }
-        _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else LabelFrame(labels, ++version, posesInViewport(labels, poses))
+        _frames.value = if (labels.isEmpty()) LabelFrame.EMPTY else frameInViewport(LabelFrame(labels, ++version), poses)
     }
 
-    private fun posesInViewport(labels: List<PriceLabel>, poses: Map<Long, Matrix?>): Map<Long, Matrix?> {
-        if (poses.isEmpty() || viewWidth <= 0f || viewHeight <= 0f) return poses
+    private fun frameInViewport(frame: LabelFrame, poses: Map<Long, Matrix?>): LabelFrame {
+        val focus = if (!paused && readsMoroccanTags()) moroccanFocusRegion() else null
+        if (poses.isEmpty() && focus == null || viewWidth <= 0f || viewHeight <= 0f) return frame.copy(poses = poses)
         val visible = poses.toMutableMap()
+        val outside = if (focus != null) HashSet<Long>() else null
         val area = RectF()
-        for (label in labels) {
-            val pose = poses[label.id] ?: continue
+        for (label in frame.labels) {
+            val pose = poses[label.id]
+            if (pose == null && focus == null) continue
             area.set(label.box)
-            pose.mapRect(area)
-            if (!area.intersects(0f, 0f, viewWidth, viewHeight)) visible[label.id] = null
+            pose?.mapRect(area)
+            if (pose != null && !area.intersects(0f, 0f, viewWidth, viewHeight)) visible[label.id] = null
+            if (focus != null && !focus.contains(area.centerX(), area.centerY())) outside?.add(label.id)
         }
-        return visible
+        return frame.copy(poses = visible, outsideFocus = outside.orEmpty())
     }
 
     /**

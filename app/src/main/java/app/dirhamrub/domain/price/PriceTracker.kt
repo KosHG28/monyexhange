@@ -1,6 +1,7 @@
 package app.dirhamrub.domain.price
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 
 /** Стабильная метка цены для отрисовки. */
 data class TrackedPrice(
@@ -60,6 +61,7 @@ class PriceTracker(
         var hasCurrency: Boolean,
         var isOld: Boolean,
         var confident: Boolean,
+        var completeSplit: Boolean,
         var history: Int,
         var lastSeenMs: Long,
         var shown: Boolean = false,
@@ -97,6 +99,7 @@ class PriceTracker(
                     angle = c.angle,
                     height = c.height,
                     score = c.score, hasCurrency = c.hasCurrency, isOld = c.isOld, confident = c.confident,
+                    completeSplit = c.splitPrice != null,
                     history = 1, lastSeenMs = nowMs,
                 )
                 tracks += t
@@ -118,6 +121,7 @@ class PriceTracker(
                 track.hasCurrency = track.hasCurrency || c.hasCurrency
                 track.isOld = c.isOld
                 track.confident = track.confident || c.confident
+                track.completeSplit = track.completeSplit || c.splitPrice != null
                 track.history = track.history or 1
                 track.lastSeenMs = nowMs
                 matched += track
@@ -143,8 +147,14 @@ class PriceTracker(
             else Int.SIZE_BITS
         }.thenByDescending { Integer.bitCount(it.history) }.thenByDescending { it.score }
         fun position(t: Track) = if (t in matched) t.box else trackedBoxes[t.id] ?: t.box
+        val complete = shown.filter { it.completeSplit && it.confident && !it.isOld }
         for (t in shown.filter { it.confident || !anyConfident }.sortedWith(priority)) {
-            if (visible.none { samePlace(position(it), position(t)) }) visible += t
+            val box = position(t)
+            // A brief loss of centimes must not replace the complete amount at the same spot.
+            if (!t.completeSplit && complete.any {
+                    t.value.compareTo(it.value.setScale(0, RoundingMode.DOWN)) == 0 && samePlace(position(it), box)
+                }) continue
+            if (visible.none { samePlace(position(it), box) }) visible += t
         }
         return visible
             .sortedByDescending { it.score }

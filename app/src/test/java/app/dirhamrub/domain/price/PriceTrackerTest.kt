@@ -11,6 +11,21 @@ class PriceTrackerTest {
         PriceCandidate(BigDecimal(value), Box(x, y, x + 100f, y + 40f), score, hasCurrency = true, isOld = false)
 
     @Test
+    fun `a short loss of centimes holds the complete price at that spot`() {
+        val tracker = PriceTracker()
+        val whole = cand("28", 100f)
+        val cents = PriceCrop(Box(202f, 119f, 223f, 140f), 21f)
+        val full = whole.copy(value = BigDecimal("28.95"), box = whole.box.union(cents.box),
+            splitPrice = SplitPrice(PriceCrop(whole.box, whole.height), cents))
+        tracker.update(listOf(full), 0, alignToPrint = true)
+        val shown = tracker.update(listOf(full), 80, alignToPrint = true).single()
+        tracker.update(listOf(whole), 160, alignToPrint = true)
+
+        assertEquals(shown.id, tracker.update(listOf(whole), 240, alignToPrint = true).single().id)
+        assertEquals(whole.value, tracker.update(listOf(whole), 510, alignToPrint = true).single().value)
+    }
+
+    @Test
     fun `показ после двух попаданий из четырёх`() {
         val t = PriceTracker()
         assertTrue(t.update(listOf(cand("10", 0f)), 0).isEmpty())

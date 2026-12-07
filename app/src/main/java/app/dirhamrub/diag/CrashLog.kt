@@ -16,6 +16,7 @@ import java.time.LocalDateTime
 object CrashLog {
     private const val FILE = "last_crash.txt"
     private const val SEEN = "last_crash_seen.txt"
+    private const val HANDLED = "last_handled_error.txt"
 
     fun install(context: Context) {
         val app = context.applicationContext
@@ -36,50 +37,61 @@ object CrashLog {
         }
     }
 
-    /** Последнее падение — новое или уже показанное; null — падений не было. */
+    /** Последняя ошибка для журнала. Обработанная ошибка не открывает диалог при запуске. */
     fun last(context: Context): String? =
-        read(context) ?: seen(context).takeIf { it.exists() }?.runCatching { readText() }?.getOrNull()
+        read(context) ?: latestSeen(context)?.runCatching { readText() }?.getOrNull()
 
     fun lastTimestamp(context: Context): String? =
-        sequenceOf(file(context), seen(context)).firstNotNullOfOrNull { path ->
+        sequenceOf(file(context), latestSeen(context)).filterNotNull().firstNotNullOfOrNull { path ->
             runCatching { path.bufferedReader().use { it.readLine() } }.getOrNull()
         }
+
+    fun recordHandled(context: Context, operation: String, error: Throwable) {
+        runCatching { handled(context).writeText(report(context, Thread.currentThread(), error, operation)) }
+    }
 
     /** «Очистить» в настройках. */
     fun forget(context: Context) {
         file(context).delete()
         seen(context).delete()
+        handled(context).delete()
     }
 
     private fun seen(context: Context) = File(context.applicationContext.filesDir, SEEN)
 
+    private fun handled(context: Context) = File(context.applicationContext.filesDir, HANDLED)
+
     private fun file(context: Context) = File(context.applicationContext.filesDir, FILE)
+
+    private fun latestSeen(context: Context): File? =
+        listOf(seen(context), handled(context)).filter(File::isFile).maxByOrNull(File::lastModified)
+
+    private fun report(context: Context, thread: Thread, error: Throwable, operation: String? = null): String {
+        val version = context.packageManager.getPackageInfo(context.packageName, 0)
+        val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }
+        return buildString {
+            appendLine("Время: ${LocalDateTime.now()}")
+            appendLine("Версия: ${version.versionName} (${versionCode(version)})")
+            appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("Поток: ${thread.name}")
+            if (operation != null) appendLine("Операция: $operation")
+            appendLine()
+            append(trace)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCode(info: android.content.pm.PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
     private class Handler(
         private val context: Context,
         private val previous: Thread.UncaughtExceptionHandler?,
     ) : Thread.UncaughtExceptionHandler {
         override fun uncaughtException(thread: Thread, error: Throwable) {
-            runCatching {
-                val version = context.packageManager.getPackageInfo(context.packageName, 0)
-                val trace = StringWriter().also { error.printStackTrace(PrintWriter(it)) }
-                file(context).writeText(
-                    buildString {
-                        appendLine("Время: ${LocalDateTime.now()}")
-                        appendLine("Версия: ${version.versionName} (${versionCode(version)})")
-                        appendLine("Устройство: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-                        appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString()}")
-                        appendLine("Поток: ${thread.name}")
-                        appendLine()
-                        append(trace)
-                    },
-                )
-            }
+            runCatching { file(context).writeText(report(context, thread, error)) }
             previous?.uncaughtException(thread, error)
         }
-
-        @Suppress("DEPRECATION")
-        private fun versionCode(info: android.content.pm.PackageInfo): Long =
-            if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
     }
 }

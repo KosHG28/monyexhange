@@ -18,8 +18,9 @@ Copyright Baidu and the applicable PaddleOCR rights holders.
 Distributed under the Apache License, Version 2.0. See LICENSE.txt.
 Source: rapidocr 3.10.0, rapidocr/models/PP-OCRv6_det_small.onnx
 Upstream ONNX SHA-256: 090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f
-Packaged with FP16 weights and FP32 input/output.
-Packaged ONNX SHA-256: 84b4250a802cc028cb20c1505e12d2f20c93995096c84dc8aaff31be6c31bfef
+Large weights are stored as FP16 and cast to FP32 before inference. All
+detector operators receive FP32 activations.
+Packaged ONNX SHA-256: 91b600c2e332fda332288c3ecfdeeabc0a9a4ec1d3fb1a3ea6a90625bcf368a0
 
 ONNX Runtime is distributed under the MIT license by Microsoft Corporation.
 See ONNX-Runtime-LICENSE.txt and ONNX-Runtime-ThirdPartyNotices.txt.

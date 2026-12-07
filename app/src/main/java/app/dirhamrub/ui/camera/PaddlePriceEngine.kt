@@ -2,6 +2,7 @@ package app.dirhamrub.ui.camera
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
 import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.OcrLine
@@ -33,11 +34,11 @@ internal data class PaddlePriceRead(val text: String, val region: PaddleTextRegi
 /** Paddle DB text detection and CTC recognition, using two reusable CPU sessions. */
 internal class PaddlePriceEngine(detectorModel: ByteArray, readerModel: ByteArray, alphabet: List<String>) : AutoCloseable {
     // Load UTF-8 directly: the JNI metadata string can truncate the dictionary at supplementary characters.
-    private val alphabet = alphabet.also { require(it.size == 18_708) }
+    private val alphabet = alphabet.also { require(it.size == 18_708) { "Словарь PaddleOCR содержит ${it.size} строк" } }
     private val environment = OrtEnvironment.getEnvironment().apply { setTelemetry(false) }
-    private val detector = open(detectorModel)
+    private val detector = open(detectorModel, "Детектор PaddleOCR")
     private val reader = try {
-        open(readerModel)
+        open(readerModel, "Распознаватель PaddleOCR")
     } catch (error: Throwable) {
         detector.close()
         throw error
@@ -133,12 +134,17 @@ internal class PaddlePriceEngine(detectorModel: ByteArray, readerModel: ByteArra
 
     private fun shape(width: Int, height: Int) = longArrayOf(1, 3, height.toLong(), width.toLong())
 
-    private fun open(model: ByteArray): OrtSession = OrtSession.SessionOptions().use { options ->
-        options.setIntraOpNumThreads(2)
-        options.setInterOpNumThreads(1)
-        options.setMemoryPatternOptimization(false)
-        environment.createSession(model, options)
-    }
+    private fun open(model: ByteArray, stage: String): OrtSession =
+        try {
+            OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(2)
+                options.setInterOpNumThreads(1)
+                options.setMemoryPatternOptimization(false)
+                environment.createSession(model, options)
+            }
+        } catch (error: OrtException) {
+            throw IllegalStateException(stage, error)
+        }
 
     override fun close() {
         try {

@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import app.dirhamrub.diag.CrashLog
 import app.dirhamrub.domain.price.PriceLuma
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -32,10 +34,20 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
         worker.execute {
             if (!closed) {
                 reader = recoverOcr(TAG) {
-                    val detector = context.assets.open("ocr/ppocrv6-price-det.onnx").use { it.readBytes() }
-                    val recognizer = context.assets.open("ocr/ppocrv6-price.onnx").use { it.readBytes() }
-                    val alphabet = context.assets.open("ocr/ppocrv6-characters.txt").bufferedReader().use { it.readLines() }
-                    PaddlePriceEngine(detector, recognizer, alphabet)
+                    try {
+                        val detector = context.assets.open("ocr/ppocrv6-price-det.onnx").use { it.readBytes() }
+                        val recognizer = context.assets.open("ocr/ppocrv6-price.onnx").use { it.readBytes() }
+                        val alphabet = context.assets.open("ocr/ppocrv6-characters.txt").bufferedReader().use { it.readLines() }
+                        PaddlePriceEngine(detector, recognizer, alphabet)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        CrashLog.recordHandled(context, "Запуск PaddleOCR", error)
+                        throw error
+                    } catch (error: LinkageError) {
+                        CrashLog.recordHandled(context, "Запуск ONNX Runtime для PaddleOCR", error)
+                        throw error
+                    }
                 }
                 ready = reader != null
                 failed = !ready

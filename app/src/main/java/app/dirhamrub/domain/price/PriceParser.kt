@@ -26,7 +26,7 @@ data class PriceCandidate(
     /** Высота цифр «как на ценнике» (у наклонённой строки меньше высоты [box]). */
     val height: Float = box.height,
     /** Whole units and decimals occupy different rows of the price tag. */
-    val splitDecimal: Boolean = false,
+    val splitPrice: SplitPrice? = null,
 )
 
 /**
@@ -252,7 +252,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         return dedupe(payable)
             .sortedByDescending { it.score }
             .map { PriceCandidate(it.value, it.box, it.score, it.hasCurrency, it.isOld, it.confident, it.extent,
-                it.angle, it.height, it.splitDecimal) }
+                it.angle, it.height, it.splitPrice) }
     }
 
     /** Число у левого или правого края (ближе 0,6 высоты цифр) или за ним — могло обрезаться. */
@@ -275,7 +275,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         val height: Float,
         val tax: JapaneseTax?,
         val blockIndex: Int,
-        val splitDecimal: Boolean,
+        val splitPrice: SplitPrice?,
     ) {
         var score: Float = 0f
         val confident: Boolean get() = hasCurrency || blockCurrency || hasFraction || tax != null
@@ -344,17 +344,17 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
                 value = value,
                 box = box,
                 hasCurrency = hasCurrency,
-                blockCurrency = blockCurrency,
+                blockCurrency = blockCurrency && !currency.moroccanDirham,
                 hasFraction = currency.fraction.containsMatchIn(numberText),
                 digits = numberText.count { it.isDigit() },
                 isOld = explicitlyOld,
-                explicitlyCurrent = explicitlyCurrent || tax != null || line.splitDecimal,
+                explicitlyCurrent = explicitlyCurrent || tax != null || line.splitPrice != null,
                 extent = extent,
                 angle = line.angle,
                 height = tokens.filter { maxOf(it.start, m.range.first) < minOf(it.end, m.range.last + 1) }.maxOfOrNull { it.height } ?: box.height,
                 tax = tax,
                 blockIndex = blockIndex,
-                splitDecimal = line.splitDecimal,
+                splitPrice = line.splitPrice,
             )
         }
     }

@@ -6,8 +6,16 @@ import java.math.BigDecimal
 internal class PriceReadingConsensus {
     private data class Reading(val primary: PriceCandidate, val amount: BigDecimal, val atMs: Long) {
         fun matches(candidate: PriceCandidate, nowMs: Long): Boolean =
-            nowMs - atMs in 0L..MAX_AGE_MS && candidate.confident && !candidate.isOld && !candidate.splitDecimal &&
-                primary.value.compareTo(candidate.value) == 0 && primary.box.iou(candidate.box) >= MIN_OVERLAP
+            nowMs - atMs in 0L..MAX_AGE_MS && candidate.confident && !candidate.isOld &&
+                primary.box.iou(candidate.box) >= MIN_OVERLAP && sameAmountRegion(candidate)
+
+        private fun sameAmountRegion(candidate: PriceCandidate): Boolean {
+            val split = primary.splitPrice
+            val other = candidate.splitPrice
+            if (split == null && other == null) return primary.value.compareTo(candidate.value) == 0
+            return split != null && other != null && split.whole.box.iou(other.whole.box) >= MIN_OVERLAP &&
+                split.cents.box.iou(other.cents.box) >= MIN_OVERLAP
+        }
     }
 
     private var previous: Reading? = null

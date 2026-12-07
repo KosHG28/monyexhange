@@ -10,14 +10,25 @@ internal fun moroccanPriceTags(blocks: List<OcrBlock>): List<OcrBlock> {
     val lines = blocks.flatMap { it.lines }
     val originals = lines.flatMap { line -> line.words.map { it to line.angle } }
     val markers = originals.mapNotNull { (word, angle) -> markerColumn(word, angle) }
-    if (markers.isEmpty()) return blocks
     val digits = originals.mapNotNull { (word, angle) ->
         val text = word.text.normalizeOcrNumbers().filterNot(Char::isWhitespace).trimStart('.', ',')
         if (amountDigits.matches(text)) NumericWord(word, text, angle) else null
     }
     val consumed = HashSet<OcrWord>()
     val recognized = ArrayList<OcrBlock>()
+    fun record(layout: Layout, marker: OcrWord?) {
+        val amount = OcrWord(
+            "${layout.whole.text}.${layout.cents.text}", layout.whole.box.union(layout.cents.box), layout.whole.height,
+        )
+        val parts = SplitPrice(PriceCrop(layout.whole.box, layout.whole.height), PriceCrop(layout.cents.box, layout.cents.height))
+        val words = if (marker == null) listOf(amount) else listOf(amount, marker.copy(text = "MAD"))
+        recognized += OcrBlock(listOf(OcrLine(words, layout.angle, parts)))
+        consumed.addAll(layout.whole.words)
+        consumed.addAll(layout.cents.words)
+    }
+
     for ((marker, markerAngle, source, packedCents) in markers) {
+        if (source in consumed) continue
         val nearby = digits.filter { it.word !in consumed && it.word.box.gap(marker.box) < 8f * marker.height } +
             listOfNotNull(packedCents)
         val anchors = nearby.filter { it.word.height > 1.5f * marker.height }
@@ -25,15 +36,18 @@ internal fun moroccanPriceTags(blocks: List<OcrBlock>): List<OcrBlock> {
             .asSequence().filter { abs(it) < 65f }.distinct()
             .mapNotNull { angle -> findLayout(marker, nearby, angle) }
             .minByOrNull { it.error } ?: continue
-        val amount = OcrWord(
-            "${layout.whole.text}.${layout.cents.text}",
-            layout.whole.box.union(layout.cents.box),
-            layout.whole.height,
-        )
-        recognized += OcrBlock(listOf(OcrLine(listOf(amount, marker.copy(text = "MAD")), layout.angle, splitDecimal = true)))
         consumed += source
-        consumed.addAll(layout.whole.words)
-        consumed.addAll(layout.cents.words)
+        record(layout, marker)
+    }
+    val unassigned = digits.filter { it.word !in consumed }
+    for (layout in layoutsWithoutMarker(unassigned)) {
+        if (layout.whole.words.any { it in consumed } || layout.cents.words.any { it in consumed }) continue
+        val marker = markers.firstOrNull {
+            it.source !in consumed && it.marker.box.gap(layout.cents.box) < 0.3f * layout.whole.height &&
+                it.marker.box.centerY < layout.cents.box.centerY
+        }
+        marker?.let { consumed += it.source }
+        record(layout, marker?.marker)
     }
     if (recognized.isEmpty()) return blocks
     val remainder = blocks.mapNotNull { block ->
@@ -50,8 +64,30 @@ private val dhMarker = Regex("""(?:DH|DHS|MAD)\.?""", RegexOption.IGNORE_CASE)
 private val packedDh = Regex("""DHS?\s*([0-9]{2})""", RegexOption.IGNORE_CASE)
 private val amountDigits = Regex("""[0-9]{1,6}""")
 
+internal fun combineSplitPriceReads(whole: String?, cents: String?): String? {
+    val units = whole?.normalizeOcrNumbers()?.filterNot(Char::isWhitespace) ?: return null
+    val smallPrint = cents?.normalizeOcrNumbers()?.filterNot(Char::isWhitespace) ?: return null
+    val fraction = if (smallPrint.firstOrNull() == '.' || smallPrint.firstOrNull() == ',') smallPrint.drop(1) else smallPrint
+    return if (amountDigits.matches(units) && fraction.length == 2 && amountDigits.matches(fraction)) {
+        "$units.$fraction"
+    } else null
+}
+
 private data class NumericWord(val word: OcrWord, val text: String, val angle: Float)
 private data class MarkerColumn(val marker: OcrWord, val angle: Float, val source: OcrWord, val cents: NumericWord? = null)
+
+/** A single ML Kit element can contain both the large and small printed digits. */
+internal fun splitMoroccanDigits(symbols: List<OcrWord>): List<OcrWord>? {
+    if (symbols.size !in 3..6 || symbols.any { it.text.length != 1 || !it.text[0].isDigit() }) return null
+    val whole = symbols.dropLast(2)
+    val cents = symbols.takeLast(2)
+    val height = whole.minOf { it.height }
+    if (height <= 0f || cents.any { it.height !in 0.2f * height..0.67f * height } ||
+        cents.first().box.centerX <= whole.last().box.centerX) return null
+    fun join(parts: List<OcrWord>) = OcrWord(parts.joinToString("") { it.text },
+        parts.map { it.box }.reduce(Box::union), parts.maxOf { it.height })
+    return listOf(join(whole), join(cents))
+}
 
 private fun markerColumn(word: OcrWord, angle: Float): MarkerColumn? {
     val text = word.text.normalizeOcrNumbers().trim()
@@ -84,17 +120,21 @@ private data class DigitRun(
 
 private data class Layout(val whole: DigitRun, val cents: DigitRun, val angle: Float, val error: Float)
 
-private fun findLayout(marker: OcrWord, nearby: List<NumericWord>, angle: Float): Layout? {
+private fun project(words: List<NumericWord>, angle: Float, x: Float = 0f, y: Float = 0f): List<DigitRun> {
     val radians = Math.toRadians(angle.toDouble())
     val cos = cos(radians).toFloat()
     val sin = sin(radians).toFloat()
-    val projected = nearby.map { (word, text) ->
-        val dx = word.box.centerX - marker.box.centerX
-        val dy = word.box.centerY - marker.box.centerY
+    return words.map { (word, text) ->
+        val dx = word.box.centerX - x
+        val dy = word.box.centerY - y
         val width = (word.box.width - word.height * abs(sin)) / cos
         DigitRun(listOf(word), text, word.box, word.height, dx * cos + dy * sin, dy * cos - dx * sin,
             width.coerceAtLeast(word.height * 0.3f))
     }
+}
+
+private fun findLayout(marker: OcrWord, nearby: List<NumericWord>, angle: Float): Layout? {
+    val projected = project(nearby, angle, marker.box.centerX, marker.box.centerY)
     val left = digitRuns(projected.filter { it.x < -0.2f * marker.height })
     val below = digitRuns(projected.filter { it.y > 0.55f * marker.height && abs(it.x) < 2.2f * marker.height })
     var closest: Layout? = null
@@ -110,6 +150,33 @@ private fun findLayout(marker: OcrWord, nearby: List<NumericWord>, angle: Float)
         }
     }
     return closest
+}
+
+/** Without DH, require neighboring columns with a common baseline and visibly different type sizes. */
+private fun layoutsWithoutMarker(digits: List<NumericWord>): List<Layout> {
+    if (digits.size < 2) return emptyList()
+    val angles = (listOf(0f, -15f, 15f, -30f, 30f) + digits.map { it.angle }).filter { abs(it) < 50f }.distinct()
+    val matches = ArrayList<Layout>()
+    for (angle in angles) {
+        val runs = digitRuns(project(digits, angle))
+        for ((index, whole) in runs.withIndex()) {
+            if (whole.text.length > 4) continue
+            for (rightIndex in index + 1 until runs.size) {
+                val cents = runs[rightIndex]
+                val h = whole.height
+                val gap = cents.left - whole.right
+                if (gap > 0.4f * h) break
+                if (cents.text.length != 2 || cents.height !in 0.2f * h..0.64f * h ||
+                    cents.y <= whole.y + 0.08f * h || gap < -0.07f * h) continue
+                val baseline = cents.y + cents.height / 2f - whole.y - h / 2f
+                if (abs(baseline) > 0.18f * h) continue
+                val error = (abs(baseline) * 2f + abs(gap)) / h +
+                    if (angle == 0f || digits.any { abs(it.angle - angle) < 2f }) 0f else 0.1f
+                matches += Layout(whole, cents, angle, error)
+            }
+        }
+    }
+    return matches.sortedBy { it.error }
 }
 
 private fun digitRuns(parts: List<DigitRun>): List<DigitRun> {

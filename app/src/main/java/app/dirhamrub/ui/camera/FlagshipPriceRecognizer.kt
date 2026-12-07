@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import app.dirhamrub.domain.price.combineSplitPriceReads
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,14 +71,15 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
     }
 
     @Synchronized
-    fun submit(input: PriceInput, onRead: (String?) -> Unit): Boolean {
+    fun submit(input: PriceInput, cents: PriceInput?, onRead: (String?) -> Unit): Boolean {
         if (closed || !ready || !busy.compareAndSet(false, true)) return false
         worker.execute {
             val began = SystemClock.uptimeMillis()
             val text = try {
                 if (closed) null else recoverOcr(TAG) {
                     reader?.let {
-                        val result = it.read(input)
+                        val whole = it.read(input)
+                        val result = if (cents == null) whole else combineSplitPriceReads(whole, it.read(cents))
                         lastReadAt = SystemClock.uptimeMillis()
                         if (!closed) _status.value = PaddleOcrState.ACTIVE
                         result

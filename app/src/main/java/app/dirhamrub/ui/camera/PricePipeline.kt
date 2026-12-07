@@ -178,7 +178,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
 
     fun onPhoto(text: Text, width: Int, height: Int, at: Long, generation: Long) {
-        val results = photoPrices(OcrMapper.map(text), spend, Box(0f, 0f, width.toFloat(), height.toFloat()))
+        val results = photoPrices(OcrMapper.map(text, moroccan = spend == Currency.MAD), spend, Box(0f, 0f, width.toFloat(), height.toFloat()))
         synchronized(this) {
             if (!paused || photoGeneration != generation) return
             lastNowMs = at
@@ -197,6 +197,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
     fun isLive(generation: Long): Boolean = synchronized(this) { !paused && generation == photoGeneration }
 
     fun tracksPrint(): Boolean = embedded && homePerUnit != null
+
+    fun readsMoroccanTags(): Boolean = spend == Currency.MAD
 
     fun singlePriceRegion(): RectF? {
         val frame = _frames.value
@@ -237,7 +239,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val width = viewWidth
         val height = viewHeight
         val bounds = if (width > 0f && height > 0f) Box(0f, 0f, width, height) else null
-        return Detection(activeParser, activeParser.parse(livePriceBlocks(blocks, spend), bounds))
+        val prices = activeParser.parse(livePriceBlocks(blocks, spend), bounds)
+        return Detection(activeParser, if (spend == Currency.MAD) prices.filter { it.confident } else prices)
     }
 
     internal fun onPrices(

@@ -20,7 +20,7 @@ class MoroccanPriceTagsTest {
         val photo = photoPrices(blocks, Currency.MAD, null).single()
 
         assertEquals(BigDecimal("28.95"), live.value)
-        assertTrue(live.confident && live.splitDecimal)
+        assertTrue(live.confident && live.splitPrice != null)
         assertFalse(live.isOld)
         assertEquals(live, photo.candidate)
         assertFalse(photo.needsReview)
@@ -72,15 +72,55 @@ class MoroccanPriceTagsTest {
         val wide = block(word("DH95", 350f, 634f, 74f, 22f))
 
         assertEquals(BigDecimal("27.95"), parser.parse(listOf(whole, stack)).single().value)
-        assertTrue(parser.parse(listOf(whole, wide)).none { it.splitDecimal })
+        assertTrue(parser.parse(listOf(whole, wide)).none { it.splitPrice != null })
     }
 
     @Test
     fun `a number on another row cannot become centimes and the layout is specific to MAD`() {
         val separate = tag("28", "95").dropLast(1) + block(word("95", 335f, 755f, 28f, 26f))
         val result = parser.parse(separate)
-        assertTrue(result.none { it.splitDecimal || it.value == BigDecimal("28.95") })
-        assertTrue(PriceParser(PriceCurrency.of("AED")).parse(tag("28", "95")).none { it.splitDecimal })
+        assertTrue(result.none { it.splitPrice != null || it.value == BigDecimal("28.95") })
+        assertTrue(PriceParser(PriceCurrency.of("AED")).parse(tag("28", "95")).none { it.splitPrice != null })
+    }
+
+    @Test
+    fun `a slanted supermarket shelf tag keeps its two columns even without the DH word`() {
+        val blocks = listOf(
+            block(word("27", 268f, 551f, 100f, 76f, 89f)),
+            block(word("95", 332f, 596f, 24f, 19f)),
+        )
+        val price = parser.parse(blocks).single()
+
+        assertEquals(BigDecimal("27.95"), price.value)
+        assertTrue(price.confident)
+        assertEquals(blocks[1].lines.single().words.single().box, price.splitPrice?.cents?.box)
+    }
+
+    @Test
+    fun `a joined OCR number is split by glyph size and verified with exactly two centimes`() {
+        val largeOne = word("1", 133f, 655f, 50f, 168f)
+        val largeZero = word("0", 252f, 672f, 105f, 174f)
+        val smallFirst = word("3", 344f, 711f, 48f, 92f)
+        val smallSecond = word("3", 403f, 723f, 48f, 95f)
+        val words = splitMoroccanDigits(listOf(largeOne, largeZero, smallFirst, smallSecond)).orEmpty()
+        val price = parser.parse(listOf(OcrBlock(listOf(OcrLine(words))))).single()
+
+        assertEquals(BigDecimal("10.33"), price.value)
+        assertTrue(price.splitPrice != null)
+        assertEquals("10.95", combineSplitPriceReads("10", "95"))
+        assertEquals("12.00", combineSplitPriceReads("12", "00"))
+        assertEquals("10.95", combineSplitPriceReads("10", ",9 5"))
+        assertEquals(null, combineSplitPriceReads("10", "9"))
+        assertEquals(null, combineSplitPriceReads("10", "950"))
+    }
+
+    @Test
+    fun `a bare OCR guess cannot inherit currency from a different line in the block`() {
+        val blocks = listOf(OcrBlock(listOf(
+            OcrLine(listOf(word("1033", 180f, 410f, 88f, 36f))),
+            OcrLine(listOf(word("27.95 MAD", 370f, 570f, 100f, 36f))),
+        )))
+        assertEquals(listOf(BigDecimal("27.95")), parser.parse(blocks).filter { it.confident }.map { it.value })
     }
 
     private fun tag(whole: String, cents: String) = listOf(

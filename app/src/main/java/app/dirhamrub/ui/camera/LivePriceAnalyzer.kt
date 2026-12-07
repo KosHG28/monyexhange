@@ -10,6 +10,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.PriceCandidate
+import app.dirhamrub.domain.price.PriceCrop
 import app.dirhamrub.domain.price.PriceOcrProfile
 import app.dirhamrub.domain.price.PriceParser
 import app.dirhamrub.domain.price.PriceReadingConsensus
@@ -60,7 +61,8 @@ internal class LivePriceAnalyzer(
         nativeRead = null
         if (request.transform != sensorToView || !pipeline.isLive(generation)) return@MlKitAnalyzer
         recoverOcr(TAG) {
-            val detection = pipeline.detect(OcrMapper.map(output.getValue(recognizer)), generation) ?: return@recoverOcr
+            val blocks = OcrMapper.map(output.getValue(recognizer), moroccan = pipeline.readsMoroccanTags())
+            val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
             val confident = detection.prices.any { it.confident }
             // Some camera stacks work better on their native media image. Keep the successful path for this session.
             if (confident) useNativeInput = true
@@ -148,7 +150,7 @@ internal class LivePriceAnalyzer(
             try {
                 recoverOcr(TAG) {
                     if (!pipeline.isLive(generation) || sensorToView != this.sensorToView) return@recoverOcr
-                    val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform)
+                    val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform, pipeline.readsMoroccanTags())
                     val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
                     if (detection.prices.any { it.confident }) missedReads = 0 else {
                         missedReads++
@@ -174,9 +176,12 @@ internal class LivePriceAnalyzer(
 
     private fun verify(detection: PricePipeline.Detection, transform: Matrix, source: PriceSource, atMs: Long) {
         val secondary = verifier ?: return
-        val candidate = detection.prices.firstOrNull { it.confident && !it.isOld && !it.splitDecimal } ?: return
-        val input = uprightPrice(candidate, source) ?: return
-        secondary.submit(input) { text ->
+        val candidate = detection.prices.firstOrNull { it.confident && !it.isOld } ?: return
+        val split = candidate.splitPrice
+        val wholeCrop = split?.whole ?: PriceCrop(candidate.box, candidate.height)
+        val input = uprightPrice(wholeCrop, candidate.angle, source, tight = split != null) ?: return
+        val cents = split?.let { uprightPrice(it.cents, candidate.angle, source, tight = true) ?: return }
+        secondary.submit(input, cents) { text ->
             executor.execute {
                 if (!pipeline.isLive(generation) || transform != sensorToView || detection.parser !== verificationParser) {
                     return@execute
@@ -212,17 +217,17 @@ internal class LivePriceAnalyzer(
             it.width() * it.height() <= image.width * image.height * 0.65f }
     }
 
-    private fun uprightPrice(candidate: PriceCandidate, source: PriceSource): PriceInput? {
+    private fun uprightPrice(crop: PriceCrop, angle: Float, source: PriceSource, tight: Boolean): PriceInput? {
         val (luma, width, height, viewToCrop) = source
-        val originalWidth = orientedWidth(candidate.box.width, candidate.height, candidate.angle) ?: return null
-        val horizontal = originalWidth + candidate.height * 0.28f
-        val vertical = candidate.height * 1.28f
+        val originalWidth = orientedWidth(crop.box.width, crop.height, angle) ?: return null
+        val horizontal = originalWidth + crop.height * if (tight) 0.12f else 0.28f
+        val vertical = crop.height * if (tight) 1.14f else 1.28f
         if (horizontal <= 0f || vertical <= 0f) return null
-        val radians = Math.toRadians(candidate.angle.toDouble())
+        val radians = Math.toRadians(angle.toDouble())
         val cos = cos(radians).toFloat()
         val sin = sin(radians).toFloat()
-        val centerX = candidate.box.centerX
-        val centerY = candidate.box.centerY
+        val centerX = crop.box.centerX
+        val centerY = crop.box.centerY
         val points = floatArrayOf(
             centerX - horizontal * cos / 2f + vertical * sin / 2f, centerY - horizontal * sin / 2f - vertical * cos / 2f,
             centerX + horizontal * cos / 2f + vertical * sin / 2f, centerY + horizontal * sin / 2f - vertical * cos / 2f,

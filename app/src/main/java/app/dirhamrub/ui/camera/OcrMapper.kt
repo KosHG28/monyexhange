@@ -9,26 +9,38 @@ import app.dirhamrub.domain.price.OcrLine
 import app.dirhamrub.domain.price.OcrWord
 import app.dirhamrub.domain.price.glyphHeight
 import app.dirhamrub.domain.price.lineAngle
+import app.dirhamrub.domain.price.splitMoroccanDigits
 import com.google.mlkit.vision.text.Text
 import kotlin.math.hypot
 
 /** Результат ML Kit → модель OCR в координатах превью или замороженного фото. */
 object OcrMapper {
-    fun map(text: Text?, transform: Matrix? = null): List<OcrBlock> {
+    fun map(text: Text?, transform: Matrix? = null, moroccan: Boolean = false): List<OcrBlock> {
         if (text == null) return emptyList()
         val blocks = ArrayList<OcrBlock>(text.textBlocks.size)
         for (block in text.textBlocks) {
             val lines = ArrayList<OcrLine>(block.lines.size)
             for (line in block.lines) {
                 val words = ArrayList<OcrWord>(line.elements.size)
+                val digitGroups = if (moroccan) ArrayList<OcrWord>() else null
                 for (element in line.elements) {
                     val r = element.boundingBox ?: continue
                     val rect = RectF(r)
                     transform?.mapRect(rect)
                     val box = Box(rect.left, rect.top, rect.right, rect.bottom)
-                    words += OcrWord(element.text, box, glyphHeight(heightOf(element, transform), box))
+                    val word = OcrWord(element.text, box, glyphHeight(heightOf(element.cornerPoints, transform), box))
+                    words += word
+                    if (digitGroups != null && element.text.length in 3..6 && element.text.all(Char::isDigit)) {
+                        val symbols = element.symbols.mapNotNull { symbol ->
+                            val symbolRect = RectF(symbol.boundingBox ?: return@mapNotNull null)
+                            transform?.mapRect(symbolRect)
+                            val bounds = Box(symbolRect.left, symbolRect.top, symbolRect.right, symbolRect.bottom)
+                            OcrWord(symbol.text, bounds, glyphHeight(heightOf(symbol.cornerPoints, transform), bounds))
+                        }
+                        digitGroups += splitMoroccanDigits(symbols) ?: listOf(word)
+                    } else digitGroups?.add(word)
                 }
-                if (words.isNotEmpty()) lines += OcrLine(words, angleOf(line, words, transform))
+                if (words.isNotEmpty()) lines += OcrLine(digitGroups ?: words, angleOf(line, words, transform))
             }
             if (lines.isNotEmpty()) blocks += OcrBlock(lines)
         }
@@ -47,8 +59,8 @@ object OcrMapper {
     }
 
     /** Высота слова по его углам: среднее левой и правой стороны (у наклонного слова рамка выше букв). */
-    private fun heightOf(element: Text.Element, transform: Matrix?): Float? {
-        val p = mapCorners(element.cornerPoints, 4, transform) ?: return null
+    private fun heightOf(corners: Array<Point>?, transform: Matrix?): Float? {
+        val p = mapCorners(corners, 4, transform) ?: return null
         return (hypot(p[2] - p[4], p[3] - p[5]) + hypot(p[0] - p[6], p[1] - p[7])) / 2f
     }
 

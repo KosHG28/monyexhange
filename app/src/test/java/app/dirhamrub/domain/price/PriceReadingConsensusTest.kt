@@ -42,4 +42,16 @@ class PriceReadingConsensusTest {
         assertEquals(uncertain, consensus.apply(uncertain, 400))
         assertEquals(price, consensus.apply(price, 2_000))
     }
+
+    @Test
+    fun `a split price can be corrected by two reads of its separate parts`() {
+        val split = price.copy(splitPrice = SplitPrice(PriceCrop(Box(0f, 0f, 40f, 24f), 24f),
+            PriceCrop(Box(42f, 12f, 64f, 24f), 12f)))
+        val consensus = PriceReadingConsensus()
+        consensus.record(split, correction, 100)
+        consensus.record(split.copy(value = "8.99".toBigDecimal()), correction, 350)
+
+        assertEquals(correction, consensus.apply(split, 360).value)
+        assertEquals(price, consensus.apply(price, 360))
+    }
 }

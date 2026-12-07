@@ -50,8 +50,12 @@ data class Box(val left: Float, val top: Float, val right: Float, val bottom: Fl
  */
 data class OcrWord(val text: String, val box: Box, val height: Float = box.height)
 
+data class PriceCrop(val box: Box, val height: Float)
+
+data class SplitPrice(val whole: PriceCrop, val cents: PriceCrop)
+
 /** Строка OCR — слова слева направо; [angle] — наклон строки в градусах (по часовой стрелке). */
-data class OcrLine(val words: List<OcrWord>, val angle: Float = 0f, val splitDecimal: Boolean = false) {
+data class OcrLine(val words: List<OcrWord>, val angle: Float = 0f, val splitPrice: SplitPrice? = null) {
     val text: String get() = words.joinToString(" ") { it.text }
 }
 

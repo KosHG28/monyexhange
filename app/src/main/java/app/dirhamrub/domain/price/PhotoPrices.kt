@@ -127,7 +127,7 @@ private fun OcrLine.splitCurrencyAmounts(spend: Currency): List<OcrLine> {
 
 /** Parse frozen OCR once. A price with a foreign marker must not be quoted in the active currency. */
 fun photoPrices(blocks: List<OcrBlock>, spend: Currency, bounds: Box?): List<PhotoPrice> =
-    blocks.flatMap { block ->
+    (if (spend == Currency.MAD) moroccanPriceTags(blocks) else blocks).flatMap { block ->
         val lines = block.attachCurrencyMarkers()
         val explicit = lines.map { line ->
             priceCurrencies(line.text, spend).ifEmpty {

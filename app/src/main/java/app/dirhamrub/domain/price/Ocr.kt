@@ -51,7 +51,7 @@ data class Box(val left: Float, val top: Float, val right: Float, val bottom: Fl
 data class OcrWord(val text: String, val box: Box, val height: Float = box.height)
 
 /** Строка OCR — слова слева направо; [angle] — наклон строки в градусах (по часовой стрелке). */
-data class OcrLine(val words: List<OcrWord>, val angle: Float = 0f) {
+data class OcrLine(val words: List<OcrWord>, val angle: Float = 0f, val splitDecimal: Boolean = false) {
     val text: String get() = words.joinToString(" ") { it.text }
 }
 

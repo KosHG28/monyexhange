@@ -174,7 +174,7 @@ internal class LivePriceAnalyzer(
 
     private fun verify(detection: PricePipeline.Detection, transform: Matrix, source: PriceSource, atMs: Long) {
         val secondary = verifier ?: return
-        val candidate = detection.prices.firstOrNull { it.confident && !it.isOld } ?: return
+        val candidate = detection.prices.firstOrNull { it.confident && !it.isOld && !it.splitDecimal } ?: return
         val input = uprightPrice(candidate, source) ?: return
         secondary.submit(input) { text ->
             executor.execute {

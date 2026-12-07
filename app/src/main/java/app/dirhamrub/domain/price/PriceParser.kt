@@ -25,6 +25,8 @@ data class PriceCandidate(
     val angle: Float = 0f,
     /** Высота цифр «как на ценнике» (у наклонённой строки меньше высоты [box]). */
     val height: Float = box.height,
+    /** Whole units and decimals occupy different rows of the price tag. */
+    val splitDecimal: Boolean = false,
 )
 
 /**
@@ -43,6 +45,7 @@ class PriceCurrency(
     /** Знаков после запятой у цен: 3 у динаров Кувейта, Бахрейна, Иордании, Туниса и риала Омана. */
     val decimals: Int = 2,
     internal val japaneseYen: Boolean = false,
+    internal val moroccanDirham: Boolean = false,
 ) {
     /** Как выглядит число-цена в этой валюте. */
     internal val number: Regex = run {
@@ -170,6 +173,7 @@ class PriceCurrency(
                 indian = c.style == NumberStyle.INDIAN,
                 decimals = if (c.digits == 3) 3 else 2,
                 japaneseYen = c == Currency.JPY,
+                moroccanDirham = c == Currency.MAD,
             )
         }
 
@@ -205,13 +209,14 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     fun parse(blocks: List<OcrBlock>, bounds: Box? = null): List<PriceCandidate> {
         val raw = ArrayList<Raw>()
-        for ((blockIndex, block) in blocks.withIndex()) {
+        val priceBlocks = if (currency.moroccanDirham) moroccanPriceTags(blocks) else blocks
+        for ((blockIndex, block) in priceBlocks.withIndex()) {
             val lines = mergeSuperscripts(block.lines)
             val blockText = lines.joinToString("\n") { it.text }
             val blockHasCurrency = currency.pattern.containsMatchIn(blockText)
             lines.forEachIndexed { index, line ->
                 val prevLine = if (index > 0) lines[index - 1] else null
-                parseLine(glueFragments(line.words), prevLine, blockHasCurrency, raw, line.angle, blockIndex)
+                parseLine(glueFragments(line.words), prevLine, blockHasCurrency, raw, line, blockIndex)
             }
         }
         if (raw.isEmpty()) return emptyList()
@@ -246,7 +251,8 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         markStruckOut(payable)
         return dedupe(payable)
             .sortedByDescending { it.score }
-            .map { PriceCandidate(it.value, it.box, it.score, it.hasCurrency, it.isOld, it.confident, it.extent, it.angle, it.height) }
+            .map { PriceCandidate(it.value, it.box, it.score, it.hasCurrency, it.isOld, it.confident, it.extent,
+                it.angle, it.height, it.splitDecimal) }
     }
 
     /** Число у левого или правого края (ближе 0,6 высоты цифр) или за ним — могло обрезаться. */
@@ -269,6 +275,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         val height: Float,
         val tax: JapaneseTax?,
         val blockIndex: Int,
+        val splitDecimal: Boolean,
     ) {
         var score: Float = 0f
         val confident: Boolean get() = hasCurrency || blockCurrency || hasFraction || tax != null
@@ -279,7 +286,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
     }
 
     private fun parseLine(
-        words: List<OcrWord>, prevLine: OcrLine?, blockCurrency: Boolean, out: MutableList<Raw>, angle: Float, blockIndex: Int,
+        words: List<OcrWord>, prevLine: OcrLine?, blockCurrency: Boolean, out: MutableList<Raw>, line: OcrLine, blockIndex: Int,
     ) {
         if (words.isEmpty()) return
         val tokens = ArrayList<Token>(words.size)
@@ -341,12 +348,13 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
                 hasFraction = currency.fraction.containsMatchIn(numberText),
                 digits = numberText.count { it.isDigit() },
                 isOld = explicitlyOld,
-                explicitlyCurrent = explicitlyCurrent || tax != null,
+                explicitlyCurrent = explicitlyCurrent || tax != null || line.splitDecimal,
                 extent = extent,
-                angle = angle,
+                angle = line.angle,
                 height = tokens.filter { maxOf(it.start, m.range.first) < minOf(it.end, m.range.last + 1) }.maxOfOrNull { it.height } ?: box.height,
                 tax = tax,
                 blockIndex = blockIndex,
+                splitDecimal = line.splitDecimal,
             )
         }
     }

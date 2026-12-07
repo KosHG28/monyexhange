@@ -1,0 +1,96 @@
+package app.dirhamrub.domain.price
+
+import app.dirhamrub.domain.wallet.Currency
+import java.math.BigDecimal
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MoroccanPriceTagsTest {
+    private val parser = PriceParser(PriceCurrency.of("MAD"))
+
+    @Test
+    fun `a supermarket label keeps the centimes with the dirhams across OCR blocks`() {
+        val blocks = tag("28", "95") + block(word("500g", 160f, 90f, 39f, 13f))
+        val live = parser.parse(livePriceBlocks(blocks, Currency.MAD)).single()
+        val photo = photoPrices(blocks, Currency.MAD, null).single()
+
+        assertEquals(BigDecimal("28.95"), live.value)
+        assertTrue(live.confident && live.splitDecimal)
+        assertFalse(live.isOld)
+        assertEquals(live, photo.candidate)
+        assertFalse(photo.needsReview)
+        assertTrue(live.extent.contains(335f, 619f))
+    }
+
+    @Test
+    fun `the produce board joins separate digits in both columns`() {
+        val blocks = listOf(
+            block(word("1", 133f, 655f, 50f, 168f)),
+            block(word("0", 252f, 672f, 105f, 174f)),
+            block(word("dh", 398f, 607f, 51f, 55f)),
+            block(word("9", 344f, 711f, 48f, 94f)),
+            block(word("5", 403f, 723f, 48f, 100f)),
+        )
+
+        assertEquals(BigDecimal("10.95"), parser.parse(blocks).single().value)
+    }
+
+    @Test
+    fun `a rotated tag retains zero centimes and its angle`() {
+        val angle = 33f
+        val rotation = Math.toRadians(angle.toDouble())
+        val cos = cos(rotation).toFloat()
+        val sin = sin(rotation).toFloat()
+        val blocks = tag("12", "00").map { block ->
+            OcrBlock(block.lines.map { line ->
+                OcrLine(line.words.map { token ->
+                    val dx = token.box.centerX - 335f
+                    val dy = token.box.centerY - 619f
+                    word(
+                        token.text, 335f + dx * cos - dy * sin, 619f + dx * sin + dy * cos,
+                        token.box.width * cos + token.height * abs(sin),
+                        token.height, token.height * cos + token.box.width * abs(sin),
+                    )
+                }, angle)
+            })
+        }
+
+        val result = parser.parse(blocks).single()
+        assertEquals(BigDecimal("12.00"), result.value)
+        assertEquals(angle, result.angle, 0f)
+    }
+
+    @Test
+    fun `a narrow vertical DH95 read is split but a horizontal DH95 stays a separate price`() {
+        val whole = tag("27", "95").first()
+        val stack = block(word("DH95", 335f, 634f, 29f, 50f))
+        val wide = block(word("DH95", 350f, 634f, 74f, 22f))
+
+        assertEquals(BigDecimal("27.95"), parser.parse(listOf(whole, stack)).single().value)
+        assertTrue(parser.parse(listOf(whole, wide)).none { it.splitDecimal })
+    }
+
+    @Test
+    fun `a number on another row cannot become centimes and the layout is specific to MAD`() {
+        val separate = tag("28", "95").dropLast(1) + block(word("95", 335f, 755f, 28f, 26f))
+        val result = parser.parse(separate)
+        assertTrue(result.none { it.splitDecimal || it.value == BigDecimal("28.95") })
+        assertTrue(PriceParser(PriceCurrency.of("AED")).parse(tag("28", "95")).none { it.splitDecimal })
+    }
+
+    private fun tag(whole: String, cents: String) = listOf(
+        block(word(whole, 258f, 625f, 96f, 80f)),
+        block(word("DH", 335f, 619f, 29f, 20f)),
+        block(word(cents, 334f, 652f, 29f, 26f)),
+    )
+
+    private fun block(word: OcrWord) = OcrBlock(listOf(OcrLine(listOf(word))))
+
+    private fun word(text: String, x: Float, y: Float, width: Float, height: Float, boxHeight: Float = height) =
+        OcrWord(text, Box(x - width / 2f, y - boxHeight / 2f, x + width / 2f, y + boxHeight / 2f), height)
+}

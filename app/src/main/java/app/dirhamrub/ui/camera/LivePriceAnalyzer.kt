@@ -45,8 +45,8 @@ internal class LivePriceAnalyzer(
     private var lastVerificationSample = -VERIFY_INTERVAL_MS
     private var missedReads = 0
     private var useNativeInput = false
-    private var nativeTrackingFrame = false
     private var lastNativeProbe = -NATIVE_PROBE_INTERVAL_MS
+    private var lastNativeResult = -NATIVE_TRACKING_INTERVAL_MS
     private data class PriceSource(val luma: ByteArray, val width: Int, val height: Int, val viewToPixels: Matrix)
     private data class NativeRead(
         val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>,
@@ -66,8 +66,7 @@ internal class LivePriceAnalyzer(
             if (confident) useNativeInput = true
             publish(detection, request.timestamp, request.boxes)
             request.verificationSource?.let { verify(detection, request.transform, it, request.began) }
-            // Native ML Kit holds the ImageProxy while reading. Let one frame reach the tracker on its own.
-            nativeTrackingFrame = confident && pipeline.frames.value.labels.any { it.embedded }
+            lastNativeResult = SystemClock.uptimeMillis()
         }
     }
 
@@ -90,17 +89,16 @@ internal class LivePriceAnalyzer(
                 val poses = recoverOcr(TAG) { motion.next(image, toView) }
                 if (poses != null) {
                     pipeline.setMotion(generation, poses)
-                    tracked = poses.isNotEmpty()
+                    tracked = pipeline.frames.value.focus?.id?.let(motion::hasFreshPose) == true
                 } else motion.reset()
             } else {
                 motion.reset()
             }
             val now = SystemClock.uptimeMillis()
             if (nativeRead?.let { now - it.began >= NATIVE_PROBE_INTERVAL_MS } == true) nativeRead = null
-            if (nativeTrackingFrame) {
-                nativeTrackingFrame = false
-                if (tracked) return
-            }
+            // Native ML Kit holds the camera image. Leave time for cheap positioning frames once the price is locked.
+            if (useNativeInput && tracked && (now - lastRead < NATIVE_TRACKING_INTERVAL_MS ||
+                    now - lastNativeResult < NATIVE_TRACKING_GAP_MS)) return
             if (!reading && nativeRead == null && now - lastRead >= profile.minIntervalMs) {
                 if (useNativeInput || missedReads >= 2 && now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS) {
                     val source = if (reserveVerificationSample(now)) recoverOcr(TAG) { copyNativeLuma(image, toView) } else null
@@ -321,5 +319,7 @@ internal class LivePriceAnalyzer(
         const val TAG = "DirhamCamera"
         const val VERIFY_INTERVAL_MS = 250L
         const val NATIVE_PROBE_INTERVAL_MS = 1_200L
+        const val NATIVE_TRACKING_INTERVAL_MS = 95L
+        const val NATIVE_TRACKING_GAP_MS = 34L
     }
 }

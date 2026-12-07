@@ -1,7 +1,6 @@
 package app.dirhamrub.domain.price
 
 import java.math.BigDecimal
-import kotlin.math.abs
 
 /** Стабильная метка цены для отрисовки. */
 data class TrackedPrice(
@@ -28,7 +27,7 @@ data class TrackedPrice(
 /**
  * Стабилизирует цены между кадрами:
  * - сопоставляет находку с меткой прошлых кадров по значению и близости (центр или IoU);
- * - сглаживает рамку, ускоряя привязку вписанной цены при заметном движении;
+ * - сглаживает рамку плашек и сохраняет измеренную геометрию кадра для вписанной цены;
  * - показывает метку после [minHits] попаданий из [window] последних кадров;
  * - держит метку [holdMs] после пропажи, во второй половине срока — плавно гасит;
  * - если среди меток есть уверенная цена — догадки (числа без валюты) скрывает;
@@ -88,6 +87,7 @@ class PriceTracker(
         for (c in candidates.sortedByDescending { it.score }) {
             val eligible = if (byValue == null) tracks else byValue[c.value.stripTrailingZeros()].orEmpty()
             val track = bestMatch(c, eligible, matched, trackedBoxes)
+                ?: if (alignToPrint) recoverMovedPrice(c, candidates, eligible, matched, trackedBoxes, nowMs) else null
             if (track == null) {
                 val t = Track(
                     id = nextId++, value = c.value,
@@ -102,9 +102,8 @@ class PriceTracker(
                 tracks += t
                 matched += t
             } else {
-                val placement = if (alignToPrint && (track.confident || c.confident)) {
-                    placementWeight(track, c)
-                } else smoothing
+                // Optical replay needs a box measured on the OCR frame, not an average of different frames.
+                val placement = if (alignToPrint && (track.confident || c.confident)) 1f else smoothing
                 track.left += placement * (c.box.left - track.left)
                 track.top += placement * (c.box.top - track.top)
                 track.right += placement * (c.box.right - track.right)
@@ -143,8 +142,9 @@ class PriceTracker(
             if (alignToPrint && it.confident) (it.history and (it.history ushr 1)).countTrailingZeroBits()
             else Int.SIZE_BITS
         }.thenByDescending { Integer.bitCount(it.history) }.thenByDescending { it.score }
+        fun position(t: Track) = if (t in matched) t.box else trackedBoxes[t.id] ?: t.box
         for (t in shown.filter { it.confident || !anyConfident }.sortedWith(priority)) {
-            if (visible.none { samePlace(it.box, t.box) }) visible += t
+            if (visible.none { samePlace(position(it), position(t)) }) visible += t
         }
         return visible
             .sortedByDescending { it.score }
@@ -155,14 +155,22 @@ class PriceTracker(
             }
     }
 
-    private fun placementWeight(track: Track, candidate: PriceCandidate): Float {
-        val box = candidate.box
-        val drift = maxOf(
-            maxOf(abs(box.left - track.left), abs(box.right - track.right)),
-            maxOf(abs(box.top - track.top), abs(box.bottom - track.bottom)),
-        ) / maxOf(box.height, track.bottom - track.top, 1f)
-        val catchUp = ((drift - 0.08f) / (0.4f - 0.08f)).coerceIn(0f, 1f)
-        return smoothing + (1f - smoothing) * catchUp
+    private fun recoverMovedPrice(
+        candidate: PriceCandidate,
+        detections: List<PriceCandidate>,
+        eligible: List<Track>,
+        matched: Set<Track>,
+        trackedBoxes: Map<Long, Box>,
+        nowMs: Long,
+    ): Track? {
+        if (!candidate.confident || detections.count { it.value.compareTo(candidate.value) == 0 } != 1) return null
+        val previous = eligible.singleOrNull {
+            it.shown && it.confident && it.isOld == candidate.isOld && it.value.compareTo(candidate.value) == 0
+        } ?: return null
+        if (previous in matched || nowMs - previous.lastSeenMs > holdMs / 2) return null
+        val priorBox = trackedBoxes[previous.id] ?: previous.box
+        val maxDistance = maxOf(3f * priorBox.height, 0.75f * priorBox.width)
+        return previous.takeIf { priorBox.centerDistance(candidate.box) <= maxDistance }
     }
 
     /** Одно место кадра: рамки сильно пересекаются или центр одной внутри другой. */

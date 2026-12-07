@@ -70,4 +70,15 @@ class PriceGeometryTransitionTest {
         transition.retarget(twiceMoved, 128_000_000)
         assertArrayEquals(twiceMoved, transition.at(160_000_000), 0f)
     }
+
+    @Test
+    fun `a distant OCR re-lock skips drawing between the old and new print`() {
+        val transition = PriceGeometryTransition(first, 0)
+        val movedDown = floatArrayOf(0f, 68f, 80f, 68f, 0f, 93f)
+
+        transition.retarget(movedDown, 70_000_000)
+
+        assertArrayEquals(movedDown, transition.at(70_000_000), 0f)
+        assertFalse(transition.isMoving(70_000_000))
+    }
 }

@@ -24,9 +24,12 @@ internal class PriceGeometryTransition(initial: FloatArray, nowNs: Long) {
         }
         sample(nowNs, start)
         val moved = next.indices.any { abs(next[it] - target[it]) > 1.5f }
+        val height = hypot(next[4] - next[0], next[5] - next[1])
+        val farFromInk = centerDistance(start, next) > maxOf(12f, height * 1.25f)
         updateLead(next, elapsed, tracked)
         next.copyInto(target)
-        duration = elapsed.coerceIn(16_000_000L, 40_000_000L)
+        // After a large OCR re-lock, a tween would drag the amount across unrelated print.
+        duration = if (!tracked && farFromInk) 0L else elapsed.coerceIn(16_000_000L, 40_000_000L)
         updatedAt = nowNs
         return moved
     }
@@ -48,6 +51,9 @@ internal class PriceGeometryTransition(initial: FloatArray, nowNs: Long) {
         val settle = if (leadX != 0f || leadY != 0f) SETTLE_NS else 0L
         return duration > 0L && nowNs - updatedAt < duration + settle
     }
+
+    private fun centerDistance(from: FloatArray, to: FloatArray): Float =
+        hypot(to[2] + to[4] - from[2] - from[4], to[3] + to[5] - from[3] - from[5]) * 0.5f
 
     private fun updateLead(next: FloatArray, elapsed: Long, tracked: Boolean) {
         val dt = if (tracked && elapsed in 8_000_000L..60_000_000L) elapsed / 1_000_000f else 0f

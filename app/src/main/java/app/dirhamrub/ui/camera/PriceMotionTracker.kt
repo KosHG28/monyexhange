@@ -29,14 +29,19 @@ internal class PriceMotionTracker {
 
     private val frames = ArrayDeque<Frame>()
     private val anchors = mutableMapOf<Long, Anchor>()
+    private val lost = mutableSetOf<Long>()
     private var row = ByteArray(0)
 
     fun reset() {
         anchors.clear()
+        lost.clear()
         frames.clear()
     }
 
-    fun next(image: ImageProxy, sensorToView: Matrix): Map<Long, Matrix> {
+    fun hasFreshPose(id: Long): Boolean =
+        anchors[id]?.let { it.lastGoodAt == frames.lastOrNull()?.timestamp } == true
+
+    fun next(image: ImageProxy, sensorToView: Matrix): Map<Long, Matrix?> {
         val step = (image.width + TRACK_WIDTH - 1) / TRACK_WIDTH
         val width = image.width / step
         val height = image.height / step
@@ -44,6 +49,7 @@ internal class PriceMotionTracker {
         if (previous != null && (previous.image.width != width || previous.image.height != height ||
                 image.imageInfo.timestamp - previous.timestamp !in 1L..MAX_FRAME_GAP_NS)) {
             frames.clear()
+            lost.addAll(anchors.keys)
             anchors.clear()
         }
         val toView = Matrix(image.imageInfo.sensorToBufferTransformMatrix)
@@ -67,31 +73,33 @@ internal class PriceMotionTracker {
         }
         val current = Frame(image.imageInfo.timestamp, buffer, fromView, toView)
         frames.lastOrNull()?.let { last ->
-            anchors.values.removeAll { anchor ->
-                !advance(anchor, last, current) && current.timestamp - anchor.lastGoodAt > MOTION_GRACE_NS
+            anchors.entries.removeAll { (id, anchor) ->
+                val expired = !advance(anchor, last, current) && current.timestamp - anchor.lastGoodAt > MOTION_GRACE_NS
+                if (expired) lost += id
+                expired
             }
         }
         frames += current
         return poses()
     }
 
-    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long): Map<Long, Matrix> {
+    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long): Map<Long, Matrix?> {
         val visible = labels.filter { it.embedded }.associateBy { it.id }
         anchors.keys.retainAll(visible.keys)
+        lost.retainAll(visible.keys)
         val sample = frames.indexOfFirst { it.timestamp == timestamp }
+        val freshGeometry = frames.lastOrNull()?.let { it.timestamp - timestamp in 0..MOTION_GRACE_NS } != false
         for (id in fresh) {
             val label = visible[id] ?: continue
-            // The UI can use the OCR position even if the corresponding camera frame has expired.
             if (sample < 0) {
-                anchors.remove(id)
+                fallBackToOcr(id, freshGeometry)
                 continue
             }
             val origin = frames[sample]
             val bounds = RectF(label.frame).also { origin.fromView.mapRect(it) }
             val features = priceFeatures(origin.image, Box(bounds.left, bounds.top, bounds.right, bounds.bottom))
             if (features.size < 2) {
-                // Small or flat print can still use the OCR position until motion is detectable.
-                anchors.remove(id)
+                fallBackToOcr(id, freshGeometry)
                 continue
             }
             val anchor = Anchor(timestamp, origin.fromView, bounds, features)
@@ -102,9 +110,23 @@ internal class PriceMotionTracker {
                     break
                 }
             }
-            if (tracked) anchors[id] = anchor else anchors.remove(id)
+            if (tracked) {
+                anchors[id] = anchor
+                lost.remove(id)
+            } else {
+                fallBackToOcr(id, freshGeometry, failedReplay = true)
+            }
         }
         return poses()
+    }
+
+    private fun fallBackToOcr(id: Long, freshGeometry: Boolean, failedReplay: Boolean = false) {
+        val hadAnchor = anchors.remove(id) != null
+        if (freshGeometry) {
+            lost.remove(id)
+        } else if (hadAnchor || failedReplay) {
+            lost.add(id)
+        }
     }
 
     private fun advance(anchor: Anchor, previous: Frame, current: Frame): Boolean {
@@ -119,9 +141,12 @@ internal class PriceMotionTracker {
         return true
     }
 
-    private fun poses(): Map<Long, Matrix> {
+    private fun poses(): Map<Long, Matrix?> {
         val latest = frames.lastOrNull() ?: return emptyMap()
-        return anchors.mapValues { (_, anchor) -> warp(anchor, latest) }
+        return buildMap {
+            for ((id, anchor) in anchors) put(id, warp(anchor, latest))
+            for (id in lost) put(id, null)
+        }
     }
 
     private fun warp(anchor: Anchor, latest: Frame): Matrix {
@@ -142,6 +167,6 @@ internal class PriceMotionTracker {
         const val BUFFERED_FRAMES = 24
         const val MAX_FRAME_GAP_NS = 180_000_000L
         const val MAX_UNCONFIRMED_NS = 850_000_000L
-        const val MOTION_GRACE_NS = 110_000_000L
+        const val MOTION_GRACE_NS = 80_000_000L
     }
 }

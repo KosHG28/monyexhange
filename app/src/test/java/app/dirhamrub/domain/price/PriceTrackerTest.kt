@@ -82,7 +82,7 @@ class PriceTrackerTest {
     }
 
     @Test
-    fun `вписанная цена догоняет заметный сдвиг и сглаживает дрожание`() {
+    fun `геометрия вписанной цены относится к кадру где её прочитал OCR`() {
         val t = PriceTracker()
         val initial = cand("10", 0f)
         t.update(listOf(initial), 0, alignToPrint = true)
@@ -95,7 +95,8 @@ class PriceTrackerTest {
 
         val jitter = moved.copy(box = moved.box.copy(left = 22f, right = 122f))
         val steady = t.update(listOf(jitter), 240, alignToPrint = true).single()
-        assertEquals(20.7f, steady.box.left, 0.01f)
+        assertEquals(jitter.box, steady.box)
+        assertEquals(jitter.extent, steady.extent)
     }
 
     @Test
@@ -123,6 +124,35 @@ class PriceTrackerTest {
         assertEquals(id, result.single().id)
         assertEquals(moved.box, result.single().box)
         assertTrue(result.single().observed)
+    }
+
+    @Test
+    fun `сдвинутая этикетка сохраняет одну метку при повторном распознавании`() {
+        val t = PriceTracker()
+        val initial = cand("199", 50f)
+        t.update(listOf(initial), 0, alignToPrint = true)
+        val id = t.update(listOf(initial), 80, alignToPrint = true).single().id
+        val moved = cand("199", 50f, y = 185f)
+
+        assertEquals(id, t.update(listOf(moved), 160, alignToPrint = true).single().id)
+        val shown = t.update(listOf(moved), 240, alignToPrint = true).single()
+        assertEquals(id, shown.id)
+        assertEquals(moved.box, shown.box)
+    }
+
+    @Test
+    fun `два ценника с одинаковой ценой сохраняют отдельные метки`() {
+        val t = PriceTracker()
+        val first = cand("199", 50f)
+        val second = cand("199", 50f, y = 185f)
+        t.update(listOf(first), 0, alignToPrint = true)
+        val id = t.update(listOf(first), 80, alignToPrint = true).single().id
+        t.update(listOf(first, second), 160, alignToPrint = true)
+
+        val shown = t.update(listOf(first, second), 240, alignToPrint = true)
+        assertEquals(2, shown.size)
+        assertEquals(id, shown.first { it.box == first.box }.id)
+        assertTrue(shown.any { it.box == second.box })
     }
 
     @Test

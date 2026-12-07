@@ -76,10 +76,10 @@ class SampleTarget(val id: Long, val cx: Float, val cy: Float, val width: Float,
 data class LabelFrame(
     val labels: List<PriceLabel>,
     val version: Long,
-    /** An absent pose uses OCR geometry. A null pose means the tracked price is outside the viewport. */
+    /** An absent pose uses OCR geometry. A null pose suppresses an inline label whose position is unknown. */
     val poses: Map<Long, Matrix?> = emptyMap(),
 ) {
-    val focus: PriceLabel? get() = labels.firstOrNull { it.focused && isVisible(it) }
+    val focus: PriceLabel? get() = labels.firstOrNull { it.focused }
 
     fun isVisible(label: PriceLabel): Boolean =
         !label.embedded || !poses.containsKey(label.id) || poses[label.id] != null

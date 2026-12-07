@@ -9,12 +9,16 @@ import app.dirhamrub.domain.price.OcrLine
 import app.dirhamrub.domain.price.OcrWord
 import app.dirhamrub.domain.price.glyphHeight
 import app.dirhamrub.domain.price.lineAngle
+import app.dirhamrub.domain.price.paddlePriceBlocks
 import app.dirhamrub.domain.price.splitMoroccanDigits
 import com.google.mlkit.vision.text.Text
 import kotlin.math.hypot
 
 /** Результат ML Kit → модель OCR в координатах превью или замороженного фото. */
 object OcrMapper {
+    internal fun mapPaddle(readings: List<PaddlePriceRead>, transform: Matrix): List<OcrBlock> =
+        paddlePriceBlocks(readings.mapNotNull { it.toLine(transform::mapPoints) })
+
     fun map(text: Text?, transform: Matrix? = null, moroccan: Boolean = false): List<OcrBlock> {
         if (text == null) return emptyList()
         val blocks = ArrayList<OcrBlock>(text.textBlocks.size)

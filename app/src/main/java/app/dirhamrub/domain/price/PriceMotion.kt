@@ -8,6 +8,23 @@ internal class PriceLuma(val width: Int, val height: Int, val bytes: ByteArray =
     operator fun get(x: Int, y: Int): Int = bytes[y * width + x].toInt() and 255
 }
 
+internal fun PriceLuma.upright(rotation: Int): PriceLuma {
+    val result = when (rotation) {
+        90, 270 -> PriceLuma(height, width)
+        180 -> PriceLuma(width, height)
+        else -> return this
+    }
+    for (y in 0 until height) for (x in 0 until width) {
+        val index = when (rotation) {
+            90 -> x * height + height - 1 - y
+            270 -> (width - 1 - x) * height + y
+            else -> (height - 1 - y) * width + width - 1 - x
+        }
+        result.bytes[index] = bytes[y * width + x]
+    }
+    return result
+}
+
 internal data class PricePoint(val x: Int, val y: Int)
 internal data class PriceFeature(val origin: PricePoint, val position: PricePoint)
 

@@ -139,6 +139,7 @@ internal fun CameraOcrStatus(verifier: FlagshipPriceRecognizer?, modifier: Modif
     val label = when (status) {
         PaddleOcrState.WAITING -> R.string.camera_ocr_waiting
         PaddleOcrState.ACTIVE -> R.string.camera_ocr_active
+        PaddleOcrState.FALLBACK -> R.string.camera_ocr_fallback
         PaddleOcrState.PAUSED -> R.string.camera_ocr_paused
         PaddleOcrState.UNAVAILABLE -> R.string.camera_ocr_unavailable
         null -> R.string.camera_ocr_ml_kit

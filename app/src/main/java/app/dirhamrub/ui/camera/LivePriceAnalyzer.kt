@@ -11,25 +11,22 @@ import android.util.Size
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.mlkit.vision.MlKitAnalyzer
+import androidx.core.graphics.createBitmap
 import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.MoroccanFocusPass
 import app.dirhamrub.domain.price.MoroccanFocusRetry
-import app.dirhamrub.domain.price.PriceCandidate
-import app.dirhamrub.domain.price.PriceCrop
+import app.dirhamrub.domain.price.PriceLuma
 import app.dirhamrub.domain.price.PriceOcrProfile
+import app.dirhamrub.domain.price.upright
 import app.dirhamrub.domain.price.useNativePriceRead
-import app.dirhamrub.domain.price.PriceParser
-import app.dirhamrub.domain.price.PriceReadingConsensus
-import app.dirhamrub.domain.price.orientedWidth
+import app.dirhamrub.domain.wallet.Currency
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognizer
 import java.util.concurrent.Executor
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /** Keeps one OCR request in flight while returning every CameraX frame to the camera immediately. */
 internal class LivePriceAnalyzer(
@@ -38,12 +35,12 @@ internal class LivePriceAnalyzer(
     private val pipeline: PricePipeline,
     private val generation: Long,
     private val profile: PriceOcrProfile,
-    private val verifier: FlagshipPriceRecognizer?,
+    private val paddle: FlagshipPriceRecognizer?,
 ) : ImageAnalysis.Analyzer {
     @Volatile private var sensorToView: Matrix? = null
-    private val motion = PriceMotionTracker()
+    // Keep the frame used by Paddle available for replay even when analysis is running at 120 Hz.
+    private val motion = if (paddle == null) PriceMotionTracker() else PriceMotionTracker(bufferedFrames = 54)
     private var bytes = ByteArray(0)
-    private var nativeLuma = ByteArray(0)
     private var focusLuma = ByteArray(0)
     private var focusPixels = IntArray(0)
     private val focusRetry = MoroccanFocusRetry().apply { restart() }
@@ -52,19 +49,20 @@ internal class LivePriceAnalyzer(
     private var reading = false
     private var lastRead = -1_000L
     private var lastFullScan = -1_000L
-    private val consensus = PriceReadingConsensus()
-    private var verificationParser: PriceParser? = null
-    private var verificationTransform: Matrix? = null
-    private var lastVerificationSample = -VERIFY_INTERVAL_MS
+    private var lastPaddleAt = -PADDLE_INTERVAL_MS
+    private var paddleRetryAt = 0L
     private var missedReads = 0
     private var prefersNative = false
     private var lastNativeProbe = -NATIVE_PROBE_INTERVAL_MS
-    private data class PriceSource(val luma: ByteArray, val width: Int, val height: Int, val viewToPixels: Matrix)
     private data class NativeRead(
         val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>,
-        val verificationSource: PriceSource?,
         val aimRevision: Long,
     )
+    private data class PaddleRead(
+        val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>,
+        val aimRevision: Long, val currency: Currency,
+    )
+    private var paddleRead: PaddleRead? = null
     private var nativeRead: NativeRead? = null
     private val nativeAnalyzer = MlKitAnalyzer(
         listOf(recognizer), ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED, executor,
@@ -82,7 +80,6 @@ internal class LivePriceAnalyzer(
             prefersNative = confident
             if (confident) missedReads = 0 else missedReads++
             publish(detection, request.timestamp, request.boxes, request.aimRevision)
-            request.verificationSource?.let { verify(detection, request.transform, it, request.began, request.aimRevision) }
         }
     }
 
@@ -105,7 +102,9 @@ internal class LivePriceAnalyzer(
                 aimRevision = revision
                 focusRetry.restart()
                 motion.reset()
-                consensus.reset()
+                paddleRead = null
+                paddleRetryAt = 0L
+                lastPaddleAt = -PADDLE_INTERVAL_MS
             }
             var tracked = false
             if (pipeline.tracksMotion()) {
@@ -119,13 +118,22 @@ internal class LivePriceAnalyzer(
             }
             val now = SystemClock.uptimeMillis()
             if (nativeRead?.let { now - it.began >= NATIVE_PROBE_INTERVAL_MS } == true) nativeRead = null
+            paddleRead?.let {
+                if (now - it.began < PADDLE_TIMEOUT_MS) return
+                paddleRead = null
+                paddleRetryAt = now + PADDLE_FALLBACK_MS
+            }
             if (!reading && nativeRead == null && now - lastRead >= profile.readIntervalMs(tracked)) {
+                if (paddle?.available() == true && now >= paddleRetryAt) {
+                    if (now - lastPaddleAt < PADDLE_INTERVAL_MS) return
+                    if (recoverOcr(TAG) { startPaddle(paddle, image, toView, now, revision) } == true) return
+                }
+                paddle?.fallbackUsed()
                 val focusPass = if (pipeline.readsMoroccanTags()) focusRetry.nextPass(now) else null
                 if (focusPass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, tracked, focusPass) } == true) return
                 // Only use camera-owned images to reacquire a price. Detached input releases the camera frame immediately.
                 if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS)) {
-                    val source = if (reserveVerificationSample(now)) recoverOcr(TAG) { copyNativeLuma(image, toView) } else null
-                    nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes(), source, revision)
+                    nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes(), revision)
                     lastNativeProbe = now
                     lastRead = now
                     handedToCameraX = recoverOcr(TAG) { nativeAnalyzer.analyze(image); true } == true
@@ -186,7 +194,6 @@ internal class LivePriceAnalyzer(
             enhanced?.recycle()
             throw error
         }
-        val source = PriceSource(if (enhanced == null) bytes else focusLuma, width, height, viewToCrop)
         lastRead = now
         if (region == null) lastFullScan = now
         reading = true
@@ -207,9 +214,6 @@ internal class LivePriceAnalyzer(
                         if (region != null) lastFullScan = -1_000L
                     }
                     publish(detection, timestamp, trackedBoxes, revision)
-                    if (reserveVerificationSample(now)) {
-                        verify(detection, sensorToView, source, now, revision)
-                    }
                 }
             } finally {
                 enhanced?.recycle()
@@ -219,42 +223,67 @@ internal class LivePriceAnalyzer(
         return true
     }
 
-    private fun reserveVerificationSample(now: Long): Boolean {
-        if (now - lastVerificationSample < VERIFY_INTERVAL_MS || verifier?.available() != true) return false
-        lastVerificationSample = now
+    private fun startPaddle(
+        engine: FlagshipPriceRecognizer, image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long,
+    ): Boolean {
+        val currency = pipeline.spendCurrency()
+        val region = pipeline.paddleSearchRegion() ?: return false
+        val viewToBuffer = viewToBuffer(image, sensorToView) ?: return false
+        val crop = boundedRegion(image, viewToBuffer, RectF(region.left, region.top, region.right, region.bottom)) ?: return false
+        val width = crop.width()
+        val height = crop.height()
+        val pixels = ByteArray(width * height)
+        copyPlane(image.planes[0], crop.left, crop.top, width, height, 0, width, 1, destination = pixels)
+        val rotation = image.imageInfo.rotationDegrees
+        val transform = Matrix().apply {
+            setRotate(rotation.toFloat())
+            val bounds = RectF(0f, 0f, width.toFloat(), height.toFloat())
+            mapRect(bounds)
+            postTranslate(-bounds.left, -bounds.top)
+        }
+        val uprightToView = Matrix()
+        if (!transform.invert(uprightToView)) return false
+        val bufferToView = Matrix()
+        if (!viewToBuffer.invert(bufferToView)) return false
+        uprightToView.postTranslate(crop.left.toFloat(), crop.top.toFloat())
+        uprightToView.postConcat(bufferToView)
+        val request = PaddleRead(image.imageInfo.timestamp, now, sensorToView, pipeline.trackedBoxes(), revision, currency)
+        if (!engine.submit(PriceLuma(width, height, pixels).upright(rotation)) { readings ->
+                executor.execute {
+                    if (paddleRead === request) {
+                        paddleRead = null
+                        completePaddle(engine, request, readings, uprightToView)
+                    }
+                }
+            }) return false
+        paddleRead = request
+        lastPaddleAt = now
+        lastRead = now
         return true
     }
 
-    private fun verify(detection: PricePipeline.Detection, transform: Matrix, source: PriceSource, atMs: Long, revision: Long) {
-        val secondary = verifier ?: return
-        for (candidate in detection.prices) {
-            if (!candidate.confident || candidate.isOld) continue
-            val split = candidate.splitPrice
-            val wholeCrop = split?.whole ?: PriceCrop(candidate.box, candidate.height)
-            val input = uprightPrice(wholeCrop, candidate.angle, source, tight = split != null) ?: continue
-            val cents = if (split == null) null else uprightPrice(split.cents, candidate.angle, source, tight = true) ?: continue
-            secondary.submit(input, cents) { text ->
-                executor.execute {
-                    if (!pipeline.isLive(generation) || transform != sensorToView || detection.parser !== verificationParser ||
-                        revision != pipeline.tagAimRevision()) {
-                        return@execute
-                    }
-                    text?.let(detection.parser::readCroppedAmount)?.let { consensus.record(candidate, it, atMs) }
-                }
-            }
+    private fun completePaddle(
+        engine: FlagshipPriceRecognizer, request: PaddleRead, readings: List<PaddlePriceRead>?, uprightToView: Matrix,
+    ) {
+        if (request.transform != sensorToView || request.aimRevision != pipeline.tagAimRevision() ||
+            request.currency != pipeline.spendCurrency() || !pipeline.isLive(generation)) return
+        val detection = recoverOcr(TAG) {
+            readings?.let { pipeline.detect(OcrMapper.mapPaddle(it, uprightToView), generation) }
+        }
+        if (detection == null || detection.prices.none { it.confident && !it.isOld }) {
+            paddleRetryAt = SystemClock.uptimeMillis() + PADDLE_FALLBACK_MS
+            engine.fallbackUsed()
             return
         }
+        if (request.currency == Currency.MAD) focusRetry.observed(true)
+        prefersNative = false
+        missedReads = 0
+        engine.primaryUsed()
+        publish(detection, request.timestamp, request.boxes, request.aimRevision)
     }
 
     private fun publish(detection: PricePipeline.Detection, timestamp: Long, trackedBoxes: Map<Long, Box>, revision: Long) {
-        if (verificationParser !== detection.parser || verificationTransform != sensorToView) {
-            consensus.reset()
-            verificationParser = detection.parser
-            verificationTransform = sensorToView
-        }
-        val now = SystemClock.uptimeMillis()
-        val prices = if (verifier == null) detection.prices else detection.prices.map { consensus.apply(it, now) }
-        pipeline.onPrices(detection.copy(prices = prices), now, generation, trackedBoxes, revision) { labels, fresh ->
+        pipeline.onPrices(detection, SystemClock.uptimeMillis(), generation, trackedBoxes, revision) { labels, fresh ->
             motion.sync(labels, fresh, timestamp, findOutline = pipeline.readsMoroccanTags())
         }
     }
@@ -326,8 +355,7 @@ internal class LivePriceAnalyzer(
         for (i in focusPixels.indices) focusPixels[i] = levels[focusLuma[i].toInt() and 255]
         val gray = Bitmap.createBitmap(focusPixels, width, height, Bitmap.Config.ARGB_8888)
         try {
-            val result = Bitmap.createBitmap(ceil(rotated.width() * scale).toInt(),
-                ceil(rotated.height() * scale).toInt(), Bitmap.Config.ARGB_8888)
+            val result = createBitmap(ceil(rotated.width() * scale).toInt(), ceil(rotated.height() * scale).toInt())
             Canvas(result).apply {
                 drawColor(levels[128])
                 drawBitmap(gray, transform, Paint(Paint.FILTER_BITMAP_FLAG))
@@ -338,73 +366,11 @@ internal class LivePriceAnalyzer(
         }
     }
 
-    private fun uprightPrice(crop: PriceCrop, angle: Float, source: PriceSource, tight: Boolean): PriceInput? {
-        val (luma, width, height, viewToCrop) = source
-        val minWidth = if (tight) crop.height * 0.28f else crop.height
-        val originalWidth = orientedWidth(crop.box.width, crop.height, angle, minWidth) ?: return null
-        val horizontal = originalWidth + crop.height * if (tight) 0.12f else 0.28f
-        val vertical = crop.height * if (tight) 1.14f else 1.28f
-        if (horizontal <= 0f || vertical <= 0f) return null
-        val radians = Math.toRadians(angle.toDouble())
-        val cos = cos(radians).toFloat()
-        val sin = sin(radians).toFloat()
-        val centerX = crop.box.centerX
-        val centerY = crop.box.centerY
-        val points = floatArrayOf(
-            centerX - horizontal * cos / 2f + vertical * sin / 2f, centerY - horizontal * sin / 2f - vertical * cos / 2f,
-            centerX + horizontal * cos / 2f + vertical * sin / 2f, centerY + horizontal * sin / 2f - vertical * cos / 2f,
-            centerX - horizontal * cos / 2f - vertical * sin / 2f, centerY - horizontal * sin / 2f + vertical * cos / 2f,
-        )
-        viewToCrop.mapPoints(points)
-        val dx = points[2] - points[0]
-        val dy = points[3] - points[1]
-        val vx = points[4] - points[0]
-        val vy = points[5] - points[1]
-        val corners = floatArrayOf(points[0], points[1], points[2], points[3], points[4], points[5], points[2] + vx, points[3] + vy)
-        for (i in corners.indices step 2) {
-            if (corners[i] !in 0f..<width - 1f || corners[i + 1] !in 0f..<height - 1f) return null
-        }
-        val contentWidth = ceil(PADDLE_HEIGHT * horizontal / vertical).toInt().coerceIn(16, 320)
-        val modelWidth = ((contentWidth + 15) and -16).coerceAtLeast(64)
-        val plane = PADDLE_HEIGHT * modelWidth
-        val pixels = FloatArray(plane * 3)
-        for (y in 0 until PADDLE_HEIGHT) for (x in 0 until contentWidth) {
-            val fx = (x + 0.5f) / contentWidth
-            val fy = (y + 0.5f) / PADDLE_HEIGHT
-            val sx = points[0] + dx * fx + vx * fy
-            val sy = points[1] + dy * fx + vy * fy
-            val ix = sx.toInt()
-            val iy = sy.toInt()
-            val w = sx - ix
-            val h = sy - iy
-            val start = iy * width + ix
-            fun sample(index: Int) = luma[index].toInt() and 255
-            val top = sample(start) * (1f - w) + sample(start + 1) * w
-            val bottom = sample(start + width) * (1f - w) + sample(start + width + 1) * w
-            val value = (top * (1f - h) + bottom * h) / 127.5f - 1f
-            val dest = y * modelWidth + x
-            pixels[dest] = value
-            pixels[dest + plane] = value
-            pixels[dest + 2 * plane] = value
-        }
-        return PriceInput(pixels, modelWidth)
-    }
-
     private fun viewToBuffer(image: ImageProxy, sensorToView: Matrix): Matrix? {
         val transform = Matrix()
         if (!sensorToView.invert(transform)) return null
         transform.postConcat(image.imageInfo.sensorToBufferTransformMatrix)
         return transform
-    }
-
-    /** Keep only luminance for the secondary reader after CameraX releases the native image. */
-    private fun copyNativeLuma(image: ImageProxy, sensorToView: Matrix): PriceSource? {
-        val transform = viewToBuffer(image, sensorToView) ?: return null
-        val width = image.width
-        val height = image.height
-        if (nativeLuma.size != width * height) nativeLuma = ByteArray(width * height)
-        copyPlane(image.planes[0], 0, 0, width, height, 0, width, 1, destination = nativeLuma)
-        return PriceSource(nativeLuma, width, height, transform)
     }
 
     /** The OCR task owns this copy until completion. The next preview frame can use a different camera buffer. */
@@ -444,7 +410,9 @@ internal class LivePriceAnalyzer(
 
     private companion object {
         const val TAG = "DirhamCamera"
-        const val VERIFY_INTERVAL_MS = 250L
+        const val PADDLE_INTERVAL_MS = 160L
+        const val PADDLE_TIMEOUT_MS = 420L
+        const val PADDLE_FALLBACK_MS = 350L
         const val NATIVE_PROBE_INTERVAL_MS = 1_200L
     }
 }

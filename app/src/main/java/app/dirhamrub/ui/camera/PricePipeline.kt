@@ -205,6 +205,14 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun readsMoroccanTags(): Boolean = spend == Currency.MAD
 
+    internal fun spendCurrency(): Currency = spend
+
+    internal fun paddleSearchRegion(): Box? {
+        if (readsMoroccanTags()) return moroccanFocusRegion()
+        val bottom = viewHeight - bottomInset
+        return if (viewWidth > 0f && bottom > topInset) Box(0f, topInset, viewWidth, bottom) else null
+    }
+
     private fun activeTagAim(): TagAim? = tagAim?.takeIf { SystemClock.uptimeMillis() - it.atMs <= 2_500L }
 
     fun moroccanFocusRegion(): Box? {

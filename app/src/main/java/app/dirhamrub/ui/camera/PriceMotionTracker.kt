@@ -17,7 +17,7 @@ import app.dirhamrub.domain.price.priceTagOutline
 import kotlin.math.hypot
 
 /** Replays the frames that arrived while OCR was recognizing a price. Owned by the analysis thread. */
-internal class PriceMotionTracker {
+internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     private class Frame(
         val timestamp: Long, val image: PriceLuma, val fromView: Matrix, val toView: Matrix,
     ) {
@@ -79,7 +79,7 @@ internal class PriceMotionTracker {
         toView.postConcat(fromView)
         toView.postConcat(sensorToView)
         check(toView.invert(fromView))
-        val buffer = if (frames.size == BUFFERED_FRAMES) frames.removeFirst().image else PriceLuma(width, height)
+        val buffer = if (frames.size == bufferedFrames) frames.removeFirst().image else PriceLuma(width, height)
         val plane = image.planes[0]
         if (row.size < plane.rowStride) row = ByteArray(plane.rowStride)
         val source = plane.buffer.duplicate()
@@ -224,7 +224,6 @@ internal class PriceMotionTracker {
 
     private companion object {
         const val TRACK_WIDTH = 480
-        const val BUFFERED_FRAMES = 24
         const val MAX_FRAME_GAP_NS = 180_000_000L
         const val MAX_UNCONFIRMED_NS = 850_000_000L
         const val MOTION_GRACE_NS = 80_000_000L

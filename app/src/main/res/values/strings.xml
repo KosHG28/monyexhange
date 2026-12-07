@@ -187,9 +187,10 @@
     <string name="camera_official">ЦБ</string>
     <string name="camera_unionpay">UnionPay</string>
     <string name="camera_ocr_ml_kit">Распознавание · ML Kit</string>
-    <string name="camera_ocr_waiting">PaddleOCR · ожидает чтения</string>
-    <string name="camera_ocr_active">PaddleOCR · активен</string>
-    <string name="camera_ocr_paused">PaddleOCR · пауза</string>
+    <string name="camera_ocr_waiting">ML Kit · загрузка PaddleOCR</string>
+    <string name="camera_ocr_active">PaddleOCR · основной</string>
+    <string name="camera_ocr_fallback">ML Kit · резерв</string>
+    <string name="camera_ocr_paused">ML Kit · пауза PaddleOCR</string>
     <string name="camera_ocr_unavailable">PaddleOCR недоступен · ML Kit</string>
     <string name="camera_hint">Наведите на ценник · %1$s</string>
     <string name="camera_paused">Кадр заморожен</string>

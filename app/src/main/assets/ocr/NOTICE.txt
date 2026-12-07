@@ -10,6 +10,16 @@ Upstream ONNX SHA-256: 6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b
 Modified for Kurs po cheku: stored large initializers in FP16 with FP32
 inference and added readouts for the most likely token and score at each step.
 Packaged ONNX SHA-256: 165667b2579907621d680df9e7e8bcb95dc4bebec5df3f5963eddebff695478f
+ppocrv6-characters.txt is the original recognition alphabet from the upstream
+ONNX metadata, copied to a UTF-8 file with a final newline.
+
+PaddleOCR PP-OCRv6 small detection weights
+Copyright Baidu and the applicable PaddleOCR rights holders.
+Distributed under the Apache License, Version 2.0. See LICENSE.txt.
+Source: rapidocr 3.10.0, rapidocr/models/PP-OCRv6_det_small.onnx
+Upstream ONNX SHA-256: 090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f
+Packaged with FP16 weights and FP32 input/output.
+Packaged ONNX SHA-256: 84b4250a802cc028cb20c1505e12d2f20c93995096c84dc8aaff31be6c31bfef
 
 ONNX Runtime is distributed under the MIT license by Microsoft Corporation.
 See ONNX-Runtime-LICENSE.txt and ONNX-Runtime-ThirdPartyNotices.txt.

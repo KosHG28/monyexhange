@@ -76,7 +76,7 @@ class SampleTarget(val id: Long, val cx: Float, val cy: Float, val width: Float,
 data class LabelFrame(
     val labels: List<PriceLabel>,
     val version: Long,
-    /** An absent pose uses OCR geometry. A null pose means the tracker lost the printed price. */
+    /** An absent pose uses OCR geometry. A null pose means the tracked price is outside the viewport. */
     val poses: Map<Long, Matrix?> = emptyMap(),
 ) {
     val focus: PriceLabel? get() = labels.firstOrNull { it.focused && isVisible(it) }

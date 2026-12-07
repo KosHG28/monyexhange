@@ -7,6 +7,8 @@ import android.os.SystemClock
 import android.util.Size
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.mlkit.vision.MlKitAnalyzer
+import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceOcrProfile
 import app.dirhamrub.domain.price.orientedWidth
@@ -36,6 +38,25 @@ internal class LivePriceAnalyzer(
     private var lastFullScan = -1_000L
     private var lastVerified: PriceCandidate? = null
     private var verifiedAt = 0L
+    private var lastVerifierRequest = -VERIFY_INTERVAL_MS
+    private var missedReads = 0
+    private var useNativeInput = false
+    private var lastNativeProbe = -NATIVE_PROBE_INTERVAL_MS
+    private data class NativeRead(val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>)
+    private var nativeRead: NativeRead? = null
+    private val nativeAnalyzer = MlKitAnalyzer(
+        listOf(recognizer), ImageAnalysis.COORDINATE_SYSTEM_VIEW_REFERENCED, executor,
+    ) { output ->
+        val request = nativeRead?.takeIf { it.timestamp == output.timestamp } ?: return@MlKitAnalyzer
+        nativeRead = null
+        if (request.transform != sensorToView || !pipeline.isLive(generation)) return@MlKitAnalyzer
+        recoverOcr(TAG) {
+            val detection = pipeline.detect(OcrMapper.map(output.getValue(recognizer)), generation) ?: return@recoverOcr
+            // Some camera stacks work better on their native media image. Keep the successful path for this session.
+            if (detection.prices.any { it.confident }) useNativeInput = true
+            publish(detection, request.timestamp, request.boxes)
+        }
+    }
 
     override fun getDefaultTargetResolution(): Size = Size(profile.width, profile.height)
 
@@ -43,9 +64,11 @@ internal class LivePriceAnalyzer(
 
     override fun updateTransform(matrix: Matrix?) {
         sensorToView = matrix?.let(::Matrix)
+        nativeAnalyzer.updateTransform(matrix)
     }
 
     override fun analyze(image: ImageProxy) {
+        var handedToCameraX = false
         try {
             val toView = sensorToView ?: return
             if (!pipeline.isLive(generation)) return
@@ -57,21 +80,30 @@ internal class LivePriceAnalyzer(
                 motion.reset()
             }
             val now = SystemClock.uptimeMillis()
-            if (!reading && now - lastRead >= profile.minIntervalMs) {
-                recoverOcr(TAG) { recognize(image, toView, now) }
+            if (nativeRead?.let { now - it.began >= NATIVE_PROBE_INTERVAL_MS } == true) nativeRead = null
+            if (!reading && nativeRead == null && now - lastRead >= profile.minIntervalMs) {
+                if (useNativeInput || missedReads >= 2 && now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS) {
+                    nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes())
+                    lastNativeProbe = now
+                    lastRead = now
+                    handedToCameraX = recoverOcr(TAG) { nativeAnalyzer.analyze(image); true } == true
+                    if (!handedToCameraX) nativeRead = null
+                } else if (recoverOcr(TAG) { recognize(image, toView, now) } != true) {
+                    missedReads++
+                }
             }
         } finally {
-            image.close()
+            if (!handedToCameraX) image.close()
         }
     }
 
-    private fun recognize(image: ImageProxy, sensorToView: Matrix, now: Long) {
+    private fun recognize(image: ImageProxy, sensorToView: Matrix, now: Long): Boolean {
         val info = image.imageInfo
         val timestamp = info.timestamp
         val trackedBoxes = pipeline.trackedBoxes()
         val rotation = info.rotationDegrees
         val viewToImage = Matrix()
-        if (!sensorToView.invert(viewToImage)) return
+        if (!sensorToView.invert(viewToImage)) return false
         viewToImage.postConcat(info.sensorToBufferTransformMatrix)
         val region = scanRegion(image, viewToImage, now)
         val crop = region ?: Rect(0, 0, image.width, image.height)
@@ -79,7 +111,7 @@ internal class LivePriceAnalyzer(
         val height = crop.height()
         val viewToCrop = Matrix(viewToImage).apply { postTranslate(-crop.left.toFloat(), -crop.top.toFloat()) }
         val cropToView = Matrix()
-        if (!viewToCrop.invert(cropToView)) return
+        if (!viewToCrop.invert(cropToView)) return false
         val rotated = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val bufferToRotated = Matrix().apply {
             setRotate(rotation.toFloat())
@@ -87,7 +119,7 @@ internal class LivePriceAnalyzer(
             postTranslate(-rotated.left, -rotated.top)
         }
         val transform = Matrix()
-        if (!bufferToRotated.invert(transform)) return
+        if (!bufferToRotated.invert(transform)) return false
         transform.postConcat(cropToView)
         copyNv21(image, crop)
         val input = InputImage.fromByteArray(bytes, width, height, rotation, InputImage.IMAGE_FORMAT_NV21)
@@ -96,55 +128,52 @@ internal class LivePriceAnalyzer(
         if (region == null) lastFullScan = now
         reading = true
         task.addOnCompleteListener(executor) { result ->
-            // Keep the copied frame leased while a secondary read is outstanding.
-            val deferred = recoverOcr(TAG) {
-                if (!pipeline.isLive(generation) || sensorToView != this.sensorToView) return@recoverOcr false
-                val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform)
-                val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr false
-                if (region != null && detection.prices.none { it.confident }) lastFullScan = -1_000L
-                fun publish(output: PricePipeline.Detection) {
-                    if (sensorToView == this.sensorToView) {
-                        pipeline.onPrices(output, SystemClock.uptimeMillis(), generation, trackedBoxes) { labels, fresh ->
-                            motion.sync(labels, fresh, timestamp)
-                        }
+            try {
+                recoverOcr(TAG) {
+                    if (!pipeline.isLive(generation) || sensorToView != this.sensorToView) return@recoverOcr
+                    val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform)
+                    val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
+                    if (detection.prices.any { it.confident }) missedReads = 0 else {
+                        missedReads++
+                        if (region != null) lastFullScan = -1_000L
                     }
-                }
-                val candidate = if (detection.prices.any { it.confident && !it.isOld } && verifier?.available() == true) {
-                    val previous = lastVerified
-                    detection.prices.firstOrNull {
-                        it.confident && !it.isOld &&
-                            !(previous != null && now - verifiedAt <= VERIFY_CACHE_MS &&
-                                previous.value.compareTo(it.value) == 0 && previous.box.iou(it.box) >= 0.45f)
-                    }
-                } else null
-                val priceInput = candidate?.let { uprightPrice(it, viewToCrop, width, height) }
-                if (candidate != null && priceInput != null && verifier?.submit(priceInput) { text ->
-                        executor.execute {
-                            try {
-                                recoverOcr(TAG) {
-                                    if (!pipeline.isLive(generation) || sensorToView != this.sensorToView) return@recoverOcr
+                    publish(detection, timestamp, trackedBoxes)
+                    val secondary = verifier ?: return@recoverOcr
+                    if (now - lastVerifierRequest < VERIFY_INTERVAL_MS) return@recoverOcr
+                    val candidate = detection.prices.firstOrNull { it.confident && !it.isOld && !wasVerified(it, now) }
+                        ?: return@recoverOcr
+                    if (!secondary.available()) return@recoverOcr
+                    val priceInput = uprightPrice(candidate, viewToCrop, width, height) ?: return@recoverOcr
+                    if (secondary.submit(priceInput) { text ->
+                            executor.execute {
+                                if (pipeline.isLive(generation) && sensorToView == this.sensorToView) {
                                     val checked = text?.let(detection.parser::readCroppedAmount)
-                                    val disagrees = checked != null && checked.compareTo(candidate.value) != 0
-                                    if (checked != null && !disagrees) {
+                                    if (checked?.compareTo(candidate.value) == 0) {
                                         lastVerified = candidate
                                         verifiedAt = now
                                     }
-                                    val filtered = if (disagrees) detection.copy(prices = detection.prices.filterNot { it === candidate })
-                                        else detection
-                                    publish(filtered)
                                 }
-                            } finally {
-                                reading = false
                             }
-                        }
-                    } == true) {
-                    true
-                } else {
-                    publish(detection)
-                    false
+                        }) lastVerifierRequest = now
                 }
+            } finally {
+                reading = false
             }
-            if (deferred != true) reading = false
+        }
+        return true
+    }
+
+    private fun wasVerified(price: PriceCandidate, now: Long): Boolean =
+        lastVerified?.let { now - verifiedAt in 0L..VERIFY_CACHE_MS &&
+            it.value.compareTo(price.value) == 0 && it.box.iou(price.box) >= 0.45f } == true
+
+    private fun publish(detection: PricePipeline.Detection, timestamp: Long, trackedBoxes: Map<Long, Box>) {
+        val now = SystemClock.uptimeMillis()
+        val prices = if (lastVerified == null) detection.prices else detection.prices.map { price ->
+            if (wasVerified(price, now)) price.copy(score = price.score + 0.25f) else price
+        }
+        pipeline.onPrices(detection.copy(prices = prices), now, generation, trackedBoxes) { labels, fresh ->
+            motion.sync(labels, fresh, timestamp)
         }
     }
 
@@ -248,5 +277,7 @@ internal class LivePriceAnalyzer(
     private companion object {
         const val TAG = "DirhamCamera"
         const val VERIFY_CACHE_MS = 1_500L
+        const val VERIFY_INTERVAL_MS = 250L
+        const val NATIVE_PROBE_INTERVAL_MS = 1_200L
     }
 }

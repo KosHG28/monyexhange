@@ -52,6 +52,34 @@ class PriceMotionTest {
         assertTrue(followPrice(first, tag(dx = 110), points, searchRadius = 9, tolerance = 2).isEmpty())
     }
 
+    @Test
+    fun `pose filters one pixel jitter but follows a deliberate move`() {
+        val original = priceFeatures(tag(), price)
+        val start = PricePose(CENTER_X.toFloat(), CENTER_Y.toFloat())
+        val jitter = original.map { it.copy(position = it.position.copy(x = it.position.x + 1)) }
+        val steady = fitPricePose(jitter, start.x, start.y, start)
+        assertEquals(start.x + 0.28f, steady.x, 0.01f)
+        assertEquals(start.y, steady.y, 0.01f)
+
+        val shifted = original.map { it.copy(position = it.position.copy(x = it.position.x + 7, y = it.position.y - 5)) }
+        val moved = fitPricePose(shifted, start.x, start.y, steady)
+        assertEquals(start.x + 7f, moved.x, 0.01f)
+        assertEquals(start.y - 5f, moved.y, 0.01f)
+    }
+
+    @Test
+    fun `two remaining points do not change the angle or the size of the price`() {
+        val start = PricePose(40f, 20f, a = 1.1f, b = 0.1f)
+        val points = listOf(
+            PriceFeature(PricePoint(20, 20), PricePoint(15, 21)),
+            PriceFeature(PricePoint(60, 20), PricePoint(65, 27)),
+        )
+        val next = fitPricePose(points, start.x, start.y, start)
+        assertEquals(start.a, next.a, 0f)
+        assertEquals(start.b, next.b, 0f)
+        assertEquals(24f, next.y, 0.01f)
+    }
+
     private fun tag(dx: Int = 0, dy: Int = 0, exposure: Int = 0, scale: Float = 1f, shear: Float = 0f): PriceLuma {
         val image = PriceLuma(120, 74)
         for (y in 0 until image.height) for (x in 0 until image.width) {

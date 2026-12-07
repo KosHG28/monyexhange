@@ -1,6 +1,7 @@
 package app.dirhamrub.domain.price
 
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Small grayscale image and sparse points used to follow print between OCR frames. */
 internal class PriceLuma(val width: Int, val height: Int, val bytes: ByteArray = ByteArray(width * height)) {
@@ -9,6 +10,57 @@ internal class PriceLuma(val width: Int, val height: Int, val bytes: ByteArray =
 
 internal data class PricePoint(val x: Int, val y: Int)
 internal data class PriceFeature(val origin: PricePoint, val position: PricePoint)
+
+/** A similarity transform around the price center. A few noisy points must not warp the label. */
+internal data class PricePose(val x: Float, val y: Float, val a: Float = 1f, val b: Float = 0f)
+
+internal fun fitPricePose(
+    points: List<PriceFeature>, cx: Float, cy: Float, previous: PricePose,
+): PricePose {
+    val count = points.size
+    require(count >= 2)
+    var beforeX = 0f
+    var beforeY = 0f
+    var afterX = 0f
+    var afterY = 0f
+    for (point in points) {
+        beforeX += point.origin.x
+        beforeY += point.origin.y
+        afterX += point.position.x
+        afterY += point.position.y
+    }
+    beforeX /= count
+    beforeY /= count
+    afterX /= count
+    afterY /= count
+    var energy = 0f
+    var dot = 0f
+    var cross = 0f
+    for (point in points) {
+        val x = point.origin.x - beforeX
+        val y = point.origin.y - beforeY
+        val u = point.position.x - afterX
+        val v = point.position.y - afterY
+        energy += x * x + y * y
+        dot += x * u + y * v
+        cross += x * v - y * u
+    }
+    var a = previous.a
+    var b = previous.b
+    if (count >= 3 && energy >= 144f) {
+        val scale = hypot(dot, cross) / energy
+        if (scale in 0.65f..1.55f && abs(cross) <= dot * 0.6f) {
+            a += (dot / energy - a) * 0.35f
+            b += (cross / energy - b) * 0.35f
+        }
+    }
+    val x = afterX + a * (cx - beforeX) - b * (cy - beforeY)
+    val y = afterY + b * (cx - beforeX) + a * (cy - beforeY)
+    val drift = hypot(x - previous.x, y - previous.y)
+    // Dampen the single-pixel jumps of the sampled image but follow deliberate movement promptly.
+    val weight = 0.28f + 0.72f * ((drift - 1f) / 3f).coerceIn(0f, 1f)
+    return PricePose(previous.x + (x - previous.x) * weight, previous.y + (y - previous.y) * weight, a, b)
+}
 
 /** Select one textured point in each quadrant of a price. Plain paper is not a tracking target. */
 internal fun priceFeatures(image: PriceLuma, box: Box): List<PriceFeature> = buildList {

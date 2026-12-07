@@ -42,6 +42,7 @@ class PriceCurrency(
     val indian: Boolean = false,
     /** Знаков после запятой у цен: 3 у динаров Кувейта, Бахрейна, Иордании, Туниса и риала Омана. */
     val decimals: Int = 2,
+    internal val japaneseYen: Boolean = false,
 ) {
     /** Как выглядит число-цена в этой валюте. */
     internal val number: Regex = run {
@@ -129,7 +130,7 @@ class PriceCurrency(
             "IDR" to listOf("RP"), "INR" to listOf("RS", "₹"), "LKR" to listOf("RS", "SLRS"), "PKR" to listOf("RS"),
             "NPR" to listOf("RS", "NRS"), "MUR" to listOf("RS"), "SCR" to listOf("SR"), "MVR" to listOf("RF", "MRF"),
             "MYR" to listOf("RM"), "PHP" to listOf("₱"), "MXN" to listOf("MN", "$"), "MAD" to listOf("DH", "DHS", "DIRHAMS?"),
-            "EGP" to listOf("LE", "L\\.E", "E£", "£E"), "JPY" to listOf("YEN", "¥", "円"), "KRW" to listOf("WON", "₩", "원"),
+            "EGP" to listOf("LE", "L\\.E", "E£", "£E"), "JPY" to listOf("YEN", "¥", "￥", "円"), "KRW" to listOf("WON", "₩", "원"),
             "GBP" to listOf("£"), "CHF" to listOf("FR"), "CZK" to listOf("KČ", "KC"), "PLN" to listOf("ZŁ", "ZL"),
             "HUF" to listOf("FT"), "SEK" to listOf("KR"), "NOK" to listOf("KR"), "DKK" to listOf("KR"), "ISK" to listOf("KR"),
             "RSD" to listOf("DIN", "дин"), "BAM" to listOf("KM"), "MKD" to listOf("DEN", "ден"), "ALL" to listOf("LEK"),
@@ -168,6 +169,7 @@ class PriceCurrency(
                 longRunDigits = maxOf(7, c.magnitude + 6),
                 indian = c.style == NumberStyle.INDIAN,
                 decimals = if (c.digits == 3) 3 else 2,
+                japaneseYen = c == Currency.JPY,
             )
         }
 
@@ -203,13 +205,13 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     fun parse(blocks: List<OcrBlock>, bounds: Box? = null): List<PriceCandidate> {
         val raw = ArrayList<Raw>()
-        for (block in blocks) {
+        for ((blockIndex, block) in blocks.withIndex()) {
             val lines = mergeSuperscripts(block.lines)
             val blockText = lines.joinToString("\n") { it.text }
             val blockHasCurrency = currency.pattern.containsMatchIn(blockText)
             lines.forEachIndexed { index, line ->
                 val prevLine = if (index > 0) lines[index - 1] else null
-                parseLine(glueFragments(line.words), prevLine, blockHasCurrency, raw, line.angle)
+                parseLine(glueFragments(line.words), prevLine, blockHasCurrency, raw, line.angle, blockIndex)
             }
         }
         if (raw.isEmpty()) return emptyList()
@@ -218,7 +220,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         val accepted = ArrayList<Raw>()
         for (r in raw) {
             val relHeight = r.box.height / maxHeight
-            val plausible = r.hasCurrency || r.blockCurrency || r.hasFraction || relHeight >= TALL_TEXT
+            val plausible = r.confident || relHeight >= TALL_TEXT
             if (!plausible) continue
             if (!r.hasCurrency && !r.hasFraction && r.digits < 2) continue
             var score = 2f * relHeight
@@ -235,8 +237,14 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
                 else -> true
             }
         }
-        markStruckOut(kept)
-        return dedupe(kept)
+        val payable = if (!currency.japaneseYen) kept else kept.filterNot { base ->
+            base.tax != JapaneseTax.INCLUDED && !base.isOld && kept.any { total ->
+                total.tax == JapaneseTax.INCLUDED && !total.isOld &&
+                    isJapaneseTaxPair(base.value, base.box, total.value, total.box, base.blockIndex == total.blockIndex)
+            }
+        }
+        markStruckOut(payable)
+        return dedupe(payable)
             .sortedByDescending { it.score }
             .map { PriceCandidate(it.value, it.box, it.score, it.hasCurrency, it.isOld, it.confident, it.extent, it.angle, it.height) }
     }
@@ -259,16 +267,20 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         val extent: Box,
         val angle: Float,
         val height: Float,
+        val tax: JapaneseTax?,
+        val blockIndex: Int,
     ) {
         var score: Float = 0f
-        val confident: Boolean get() = hasCurrency || blockCurrency || hasFraction
+        val confident: Boolean get() = hasCurrency || blockCurrency || hasFraction || tax != null
     }
 
     private class Token(val text: String, val box: Box, val start: Int, val height: Float) {
         val end: Int get() = start + text.length
     }
 
-    private fun parseLine(words: List<OcrWord>, prevLine: OcrLine?, blockCurrency: Boolean, out: MutableList<Raw>, angle: Float) {
+    private fun parseLine(
+        words: List<OcrWord>, prevLine: OcrLine?, blockCurrency: Boolean, out: MutableList<Raw>, angle: Float, blockIndex: Int,
+    ) {
         if (words.isEmpty()) return
         val tokens = ArrayList<Token>(words.size)
         val sb = StringBuilder()
@@ -311,9 +323,14 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
             val marker = currencies.firstOrNull { c ->
                 val gapBefore = m.range.first - c.last - 1
                 val gapAfter = c.first - m.range.last - 1
-                gapBefore in 0..CURRENCY_GAP || gapAfter in 0..CURRENCY_GAP
+                gapBefore in 0..CURRENCY_GAP && (!currency.japaneseYen ||
+                    text.substring(c.last + 1, m.range.first).all(Char::isWhitespace)) ||
+                    gapAfter in 0..CURRENCY_GAP && (!currency.japaneseYen ||
+                        text.substring(m.range.last + 1, c.first).all(Char::isWhitespace))
             }
             val hasCurrency = marker != null
+            val tax = if (currency.japaneseYen) japaneseTax(before, after) else null
+            if (currency.japaneseYen && !hasCurrency && tax == null) continue
             val box = boxOf(tokens, m.range.first, m.range.last + 1) ?: continue
             val extent = marker?.let { c -> boxOf(tokens, minOf(c.first, m.range.first), maxOf(c.last, m.range.last) + 1) } ?: box
             out += Raw(
@@ -324,10 +341,12 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
                 hasFraction = currency.fraction.containsMatchIn(numberText),
                 digits = numberText.count { it.isDigit() },
                 isOld = explicitlyOld,
-                explicitlyCurrent = explicitlyCurrent,
+                explicitlyCurrent = explicitlyCurrent || tax != null,
                 extent = extent,
                 angle = angle,
                 height = tokens.filter { maxOf(it.start, m.range.first) < minOf(it.end, m.range.last + 1) }.maxOfOrNull { it.height } ?: box.height,
+                tax = tax,
+                blockIndex = blockIndex,
             )
         }
     }
@@ -388,6 +407,9 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
             return if (word === normalized) words else listOf(normalized)
         }
         val sorted = words.sortedBy { it.box.left }
+        val yenLine = currency.japaneseYen && sorted.joinToString(" ") { it.text }.let {
+            currency.pattern.containsMatchIn(it) || hasJapaneseTaxMarker(it)
+        }
         val out = ArrayList<OcrWord>(sorted.size)
         for (word in sorted) {
             val w = normalize(word)
@@ -396,6 +418,11 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
                 val h = max(prev.box.height, w.box.height)
                 val gap = w.box.left - prev.box.right
                 val glued = when {
+                    // Japanese tags can print every digit as a separate OCR element, e.g. ￥ 2 1 8.
+                    yenLine && YEN_DIGIT_RUN.matches(prev.text) && w.text.length == 1 &&
+                        (w.text[0].isDigit() && similarHeight(prev.box, w.box) ||
+                            w.text == "." && '.' !in prev.text && ',' !in prev.text) &&
+                        gap < GLUE_GAP * h -> prev.text + w.text
                     // «79» + «.95», «1,299» + «.00»
                     ENDS_WITH_DIGIT.containsMatchIn(prev.text) && SEPARATED_FRACTION.matches(w.text) &&
                         gap < GLUE_GAP * h -> prev.text + w.text
@@ -547,5 +574,6 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         private val TWO_DIGITS = Regex("""\d{2}""")
         private val SHORT_INT = Regex("""\d{1,3}""")
         private val THOUSAND_GROUP = Regex("""\d{3}(?:[.,]\d{1,2})?""")
+        private val YEN_DIGIT_RUN = Regex("""[¥￥]?\d{1,6}(?:[.,]\d?)?""")
     }
 }

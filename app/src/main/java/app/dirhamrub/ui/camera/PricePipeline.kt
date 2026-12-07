@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
 import app.dirhamrub.domain.price.Box
@@ -435,7 +436,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             val w = orientedWidth(t.extent.width, h, angle) ?: return null
             ext = Box(px - w / 2f, py - h / 2f, px + w / 2f, py + h / 2f)
         }
-        val c = colors[t.id]
+        val c = readableColors(colors[t.id])
         val digitHeight = h * DIGIT_SHARE
         embedPaint.textSize = digitHeight / DIGIT_TO_SIZE
         val textW = embedPaint.measureText(text)
@@ -446,8 +447,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val patch = RectF(left, ext.top - padY, right, ext.bottom + padY)
         val feather = RectF(patch.left - padY, patch.top - padY, patch.right + padY, patch.bottom + padY)
         val textX = left + padX
-        val paperStart = c?.paperStart ?: DEFAULT_PAPER
-        val paperEnd = c?.paperEnd ?: DEFAULT_PAPER
+        val paperStart = c.paperStart
+        val paperEnd = c.paperEnd
         // Заметно разная бумага у краёв — подложка переходом (создаётся здесь, не в draw).
         val shader = if (colorDistance(paperStart, paperEnd) > GRADIENT_MIN_DISTANCE) {
             LinearGradient(patch.left, 0f, patch.right, 0f, paperStart, paperEnd, Shader.TileMode.CLAMP)
@@ -473,7 +474,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             embedded = true,
             paper = mix(paperStart, paperEnd),
             paperShader = shader,
-            ink = c?.ink ?: DEFAULT_INK,
+            ink = c.ink,
             textSize = embedPaint.textSize,
             feather = feather,
             radius = h * 0.18f,
@@ -485,6 +486,27 @@ class PricePipeline(private val metrics: LabelMetrics) {
             homeAmount = homeAmount,
             officialAmount = official,
         )
+    }
+
+    private fun readableColors(sample: TagColors?): TagColors {
+        if (sample == null) return TagColors(DEFAULT_PAPER, DEFAULT_PAPER, DEFAULT_INK)
+        val middle = mix(sample.paperStart, sample.paperEnd)
+        fun contrast(ink: Int) = minOf(
+            ColorUtils.calculateContrast(ink, sample.paperStart),
+            ColorUtils.calculateContrast(ink, sample.paperEnd),
+            ColorUtils.calculateContrast(ink, middle),
+        )
+        if (contrast(sample.ink) >= MIN_PRICE_CONTRAST) return sample
+        val dark = contrast(android.graphics.Color.BLACK)
+        val light = contrast(android.graphics.Color.WHITE)
+        if (maxOf(dark, light) >= MIN_PRICE_CONTRAST) {
+            return TagColors(sample.paperStart, sample.paperEnd,
+                if (dark >= light) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+        val ink = if (ColorUtils.calculateContrast(android.graphics.Color.BLACK, middle) >= MIN_PRICE_CONTRAST) {
+            android.graphics.Color.BLACK
+        } else android.graphics.Color.WHITE
+        return TagColors(middle, middle, ink)
     }
 
     /** Точка ([x], [y]), повёрнутая на [deg] градусов вокруг ([cx], [cy]). */
@@ -555,6 +577,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         /** Пока цвета ценника не взяты из кадра: светлая бумага и почти чёрные цифры. */
         const val DEFAULT_PAPER = 0xFFF4F2EE.toInt()
         const val DEFAULT_INK = 0xFF1E1E22.toInt()
+        const val MIN_PRICE_CONTRAST = 4.5
         val EMPTY_PATH = Path()
     }
 }

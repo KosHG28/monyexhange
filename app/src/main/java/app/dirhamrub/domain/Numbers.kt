@@ -13,15 +13,16 @@ const val NBSP = ' '
 
 /** Keep OCR text offsets intact while making numeric punctuation and digits portable. */
 internal fun String.normalizeOcrNumbers(): String {
-    val first = indexOfFirst { it == '٫' || it == '٬' || (it !in '0'..'9' && it.isDigit()) }
+    val first = indexOfFirst { it in "٫٬．，" || (it !in '0'..'9' && it.isDigit()) }
     if (first < 0) return this
     return buildString(length) {
         append(this@normalizeOcrNumbers, 0, first)
         for (i in first until this@normalizeOcrNumbers.length) {
             val ch = this@normalizeOcrNumbers[i]
             append(when (ch) {
-                '٫' -> '.'
+                '٫', '．' -> '.'
                 '٬' -> NBSP
+                '，' -> ','
                 else -> ch.digitToIntOrNull()?.digitToChar() ?: ch
             })
         }

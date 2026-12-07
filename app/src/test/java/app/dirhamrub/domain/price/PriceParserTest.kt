@@ -24,6 +24,57 @@ class PriceParserTest {
     private fun values(vararg lines: OcrLine) = parse(*lines).map { it.value.toPlainString() }
 
     @Test
+    fun `japanese shelf tag ignores product numbers and uses the printed tax inclusive amount`() {
+        val yen = PriceParser(PriceCurrency.of("JPY"))
+        val block = OcrBlock(listOf(
+            line("77", "プレミアム燻製風", y = 10f, h = 35f),
+            line("半熟煮たまご", "2個入", y = 56f, h = 26f),
+            line("￥２１８＊", y = 92f, h = 45f),
+            line("（税", "込", "￥２３５．４４）", y = 144f, h = 25f),
+            line("4901234567890", y = 180f, h = 19f),
+            line("273", y = 215f, h = 37f),
+        ))
+
+        assertEquals("235.44", yen.parse(listOf(block)).single().value.toPlainString())
+        val frozen = photoPrices(listOf(block), Currency.JPY, null).single()
+        assertEquals("235.44", frozen.candidate.value.toPlainString())
+        assertFalse(frozen.needsReview)
+    }
+
+    @Test
+    fun `split yen digits are kept together when the tax inclusive amount is missing`() {
+        val yen = PriceParser(PriceCurrency.of("JPY"))
+        val yenSign = w("￥", 10f, h = 45f)
+        val price = OcrLine(listOf(yenSign, w("2", 40f, h = 45f), w("1", 72f, h = 45f), w("8", 104f, h = 45f)))
+        val result = yen.parse(listOf(OcrBlock(listOf(line("77", y = 50f), price))))
+
+        assertEquals(BigDecimal("218"), result.single().value)
+        assertTrue(result.single().confident)
+    }
+
+    @Test
+    fun `inline japanese tax total stays current and unrelated prices are kept`() {
+        val yen = PriceParser(PriceCurrency.of("JPY"))
+        val block = OcrBlock(listOf(line("258円（税込278.64円）"), line("258円", x = 650f, y = 450f)))
+        val prices = yen.parse(listOf(block))
+
+        assertEquals(setOf("278.64", "258"), prices.map { it.value.toPlainString() }.toSet())
+        assertFalse(prices.first { it.value == BigDecimal("278.64") }.isOld)
+        assertTrue(yen.parse(listOf(OcrBlock(listOf(line("77"), line("273"))))).isEmpty())
+    }
+
+    @Test
+    fun `neighboring japanese tags do not merge on a tax like price difference`() {
+        val yen = PriceParser(PriceCurrency.of("JPY"))
+        val prices = yen.parse(listOf(
+            OcrBlock(listOf(line("100円", x = 20f))),
+            OcrBlock(listOf(line("108円（税込）", x = 190f))),
+        ))
+
+        assertEquals(setOf("100", "108"), prices.map { it.value.toPlainString() }.toSet())
+    }
+
+    @Test
     fun `простые форматы с валютой до и после`() {
         assertEquals(listOf("1299.00"), values(line("AED", "1,299.00")))
         assertEquals(listOf("49.95"), values(line("49.95", "AED")))

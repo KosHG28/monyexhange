@@ -109,6 +109,7 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.camera.mlkit.vision)
     implementation(libs.mlkit.text.recognition)
+    implementation(libs.mlkit.text.recognition.japanese)
     implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit)

@@ -108,6 +108,7 @@ import app.dirhamrub.domain.wallet.WalletQuote
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.math.BigDecimal
 import java.util.concurrent.Executor
@@ -177,6 +178,10 @@ private fun cameraOcrProfile(context: Context): PriceOcrProfile {
     val mediaClass = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.VERSION.MEDIA_PERFORMANCE_CLASS else 0
     return priceOcrProfile(manager?.isLowRamDevice == true, memory.totalMem, Runtime.getRuntime().availableProcessors(), mediaClass)
 }
+
+private fun cameraTextRecognizer(japanese: Boolean) =
+    if (japanese) TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    else TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
 /** Высота затемнения под верхними кнопками (без системной панели). */
 private val TOP_SCRIM = 96.dp
@@ -293,7 +298,8 @@ private fun CameraContent(
         if (profile == PriceOcrProfile.FLAGSHIP) FlagshipPriceRecognizer(context.applicationContext) else null
     }
     DisposableEffect(verifier) { onDispose { verifier?.close() } }
-    val recognizerResult = remember(lifecycleOwner) { runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) } }
+    val japanese = wallet.spend == Currency.JPY
+    val recognizerResult = remember(lifecycleOwner, japanese) { runCatching { cameraTextRecognizer(japanese) } }
     val recognizer = recognizerResult.getOrNull()
     if (recognizer == null) {
         // Вместо вылета — понятное сообщение; текст ошибки виден и попадает в logcat.
@@ -319,7 +325,7 @@ private fun CameraContent(
                 .build()
         }
     }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, camera, recognizer) {
         onDispose {
             camera.clearImageAnalysisAnalyzer()
             camera.unbind()
@@ -337,7 +343,7 @@ private fun CameraContent(
         onDispose { frozen = null }
     }
     var captured by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(paused, camera, lifecycleOwner, pipeline) {
+    LaunchedEffect(paused, camera, lifecycleOwner, pipeline, recognizer) {
         if (!paused) {
             frozen = null
             photoReading = false
@@ -361,7 +367,7 @@ private fun CameraContent(
         camera.unbind()
         frozen = bitmap.asImageBitmap()
         photoReading = true
-        val client = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }.getOrNull()
+        val client = runCatching { cameraTextRecognizer(japanese) }.getOrNull()
         val result = client?.let {
             awaitOwnedTask(
                 start = { it.process(InputImage.fromBitmap(bitmap, 0)) },

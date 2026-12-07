@@ -753,7 +753,7 @@ private fun CameraContent(
                 hint = when {
                     photoReading -> stringResource(R.string.camera_photo_reading)
                     paused && (photoError || nothingFound) -> stringResource(R.string.camera_photo_retry)
-                    nothingFound -> stringResource(R.string.camera_hint, "${wallet.spend.flag} ${wallet.spend.code}")
+                    nothingFound && focus == null -> stringResource(R.string.camera_hint, "${wallet.spend.flag} ${wallet.spend.code}")
                     else -> null
                 },
                 spend = wallet.spend,

@@ -42,6 +42,7 @@ class PriceTracker(
     private val window: Int = 4,
     private val minHits: Int = 2,
     private val holdMs: Long = 400L,
+    private val confirmedHoldMs: Long = holdMs,
 ) {
     private class Track(
         val id: Long,
@@ -76,6 +77,18 @@ class PriceTracker(
 
     fun clear() {
         tracks.clear()
+    }
+
+    /** Drop expired results on preview frames without counting them as OCR misses. */
+    internal fun expireVisible(nowMs: Long): Set<Long> {
+        if (tracks.none { it.shown && expired(it, nowMs) }) return emptySet()
+        val expiredIds = HashSet<Long>()
+        tracks.removeAll {
+            val remove = it.shown && expired(it, nowMs)
+            if (remove) expiredIds.add(it.id)
+            remove
+        }
+        return expiredIds
     }
 
     fun update(
@@ -132,8 +145,8 @@ class PriceTracker(
         while (it.hasNext()) {
             val t = it.next()
             if (!t.shown && Integer.bitCount(t.history) >= minHits) t.shown = true
-            val expired = if (t.shown) nowMs - t.lastSeenMs > holdMs else t.history == 0
-            if (expired) it.remove()
+            val shouldRemove = if (t.shown) expired(t, nowMs) else t.history == 0
+            if (shouldRemove) it.remove()
         }
 
         val visible = ArrayList<Track>()
@@ -187,11 +200,16 @@ class PriceTracker(
     private fun samePlace(a: Box, b: Box): Boolean =
         a.iou(b) > SAME_PLACE_IOU || a.contains(b.centerX, b.centerY) || b.contains(a.centerX, a.centerY)
 
+    private fun holdFor(t: Track): Long = if (t.confident && !t.isOld) confirmedHoldMs else holdMs
+
+    private fun expired(t: Track, nowMs: Long): Boolean = nowMs - t.lastSeenMs >= holdFor(t)
+
     private fun alpha(t: Track, nowMs: Long): Float {
         val missing = nowMs - t.lastSeenMs
-        val fadeStart = holdMs / 2
+        val hold = holdFor(t)
+        val fadeStart = hold - holdMs / 2
         if (missing <= fadeStart) return 1f
-        return (1f - (missing - fadeStart).toFloat() / (holdMs - fadeStart)).coerceIn(0f, 1f)
+        return (1f - (missing - fadeStart).toFloat() / (hold - fadeStart)).coerceIn(0f, 1f)
     }
 
     private fun bestMatch(

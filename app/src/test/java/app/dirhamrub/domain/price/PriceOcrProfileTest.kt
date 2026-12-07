@@ -36,6 +36,13 @@ class PriceOcrProfileTest {
     }
 
     @Test
+    fun `a visible price uses detached ML Kit through an intermittent loss of optical motion`() {
+        assertFalse(useNativePriceRead(hasMotion = false, prefersNative = true, missedReads = 1, canProbe = true, confirmedFocus = true))
+        assertFalse(useNativePriceRead(hasMotion = false, prefersNative = true, missedReads = 2, canProbe = false, confirmedFocus = true))
+        assertTrue(useNativePriceRead(hasMotion = false, prefersNative = true, missedReads = 2, canProbe = true, confirmedFocus = true))
+    }
+
+    @Test
     fun `second engine must read a complete amount in the active currency format`() {
         val parser = PriceParser(PriceCurrency.AED)
         assertEquals(BigDecimal("29.90"), parser.readCroppedAmount("29,90"))

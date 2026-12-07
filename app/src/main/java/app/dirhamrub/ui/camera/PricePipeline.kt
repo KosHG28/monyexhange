@@ -11,6 +11,7 @@ import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.LIVE_CONFIRMED_PRICE_HOLD_MS
 import app.dirhamrub.domain.price.OcrBlock
 import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceCurrency
@@ -36,7 +37,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class PricePipeline(private val metrics: LabelMetrics) {
     private var parser = PriceParser(PriceCurrency.AED)
-    private val tracker = PriceTracker()
+    private val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
     private val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = metrics.mainTextPx
         typeface = metrics.mainTypeface
@@ -248,6 +249,11 @@ class PricePipeline(private val metrics: LabelMetrics) {
     fun setMotion(generation: Long, poses: Map<Long, Matrix?>) {
         synchronized(this) {
             if (paused || generation != photoGeneration || !tracksMotion()) return
+            val expired = tracker.expireVisible(SystemClock.uptimeMillis())
+            if (expired.isNotEmpty()) {
+                lastTracked = lastTracked.filterNot { it.id in expired }
+                publish()
+            }
             val frame = _frames.value
             if (frame.labels.isEmpty()) return
             val updated = frameInViewport(frame, poses)

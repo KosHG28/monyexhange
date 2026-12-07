@@ -132,7 +132,8 @@ internal class LivePriceAnalyzer(
                 val focusPass = if (pipeline.readsMoroccanTags()) focusRetry.nextPass(now) else null
                 if (focusPass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, tracked, focusPass) } == true) return
                 // Only use camera-owned images to reacquire a price. Detached input releases the camera frame immediately.
-                if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS)) {
+                val confirmedFocus = pipeline.frames.value.focus?.unsure == false
+                if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS, confirmedFocus)) {
                     nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes(), revision)
                     lastNativeProbe = now
                     lastRead = now

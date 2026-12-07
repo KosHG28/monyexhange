@@ -17,8 +17,11 @@ internal enum class PriceOcrProfile(
         if (hasMotion) maxOf(fullScanIntervalMs, 420L) else fullScanIntervalMs
 }
 
-internal fun useNativePriceRead(hasMotion: Boolean, prefersNative: Boolean, missedReads: Int, canProbe: Boolean): Boolean =
-    !hasMotion && (prefersNative || missedReads >= 2 && canProbe)
+internal const val LIVE_CONFIRMED_PRICE_HOLD_MS = 1_200L
+
+internal fun useNativePriceRead(
+    hasMotion: Boolean, prefersNative: Boolean, missedReads: Int, canProbe: Boolean, confirmedFocus: Boolean = false,
+): Boolean = !hasMotion && (prefersNative && !confirmedFocus || missedReads >= 2 && canProbe)
 
 internal fun priceOcrProfile(
     lowRam: Boolean, memoryBytes: Long, processors: Int, mediaClass: Int,

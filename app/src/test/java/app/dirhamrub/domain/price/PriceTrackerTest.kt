@@ -26,6 +26,31 @@ class PriceTrackerTest {
     }
 
     @Test
+    fun `a confirmed live price remains readable through OCR fallback and expires during preview`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val price = cand("28.95", 100f)
+        tracker.update(listOf(price), 0, alignToPrint = true)
+        val first = tracker.update(listOf(price), 180, alignToPrint = true).single()
+
+        assertEquals(1f, tracker.update(emptyList(), 640, alignToPrint = true).single().alpha, 0.001f)
+        assertTrue(tracker.expireVisible(940).isEmpty())
+        val recovered = tracker.update(listOf(price), 955, alignToPrint = true).single()
+        assertEquals(first.id, recovered.id)
+        assertEquals(1f, recovered.alpha, 0.001f)
+        assertEquals(setOf(first.id), tracker.expireVisible(955 + LIVE_CONFIRMED_PRICE_HOLD_MS))
+        assertTrue(tracker.update(emptyList(), 2300, alignToPrint = true).isEmpty())
+    }
+
+    @Test
+    fun `longer live hold does not extend an uncertain reading`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val guess = cand("28", 100f).copy(confident = false)
+        tracker.update(listOf(guess), 0)
+        val shown = tracker.update(listOf(guess), 60).single()
+        assertEquals(setOf(shown.id), tracker.expireVisible(460))
+    }
+
+    @Test
     fun `показ после двух попаданий из четырёх`() {
         val t = PriceTracker()
         assertTrue(t.update(listOf(cand("10", 0f)), 0).isEmpty())

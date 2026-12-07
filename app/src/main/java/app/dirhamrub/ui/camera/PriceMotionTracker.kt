@@ -4,6 +4,7 @@ import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.LIVE_CONFIRMED_PRICE_HOLD_MS
 import app.dirhamrub.domain.price.PriceFeature
 import app.dirhamrub.domain.price.PriceLuma
 import app.dirhamrub.domain.price.PricePose
@@ -25,14 +26,15 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     }
 
     private class Anchor(
-        val timestamp: Long,
-        val fromView: Matrix,
+        var confirmedAt: Long,
+        var fromView: Matrix,
         val bounds: RectF,
+        var reference: RectF,
         var features: List<PriceFeature>,
         val usesOutline: Boolean,
     ) {
         var pose = PricePose(bounds.centerX(), bounds.centerY())
-        var lastGoodAt = timestamp
+        var lastGoodAt = confirmedAt
     }
 
     private val frames = ArrayDeque<Frame>()
@@ -117,7 +119,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         for (id in fresh) {
             val label = visible[id] ?: continue
             if (sample < 0) {
-                fallBackToOcr(id, freshGeometry)
+                fallBackToOcr(label, timestamp, freshGeometry)
                 continue
             }
             val origin = frames[sample]
@@ -128,10 +130,10 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             val outsideText = outline?.trackingPoints(origin.image)
             val features = outsideText ?: priceFeatures(origin.image, price)
             if (features.size < 2) {
-                fallBackToOcr(id, freshGeometry)
+                fallBackToOcr(label, timestamp, freshGeometry)
                 continue
             }
-            val anchor = Anchor(timestamp, origin.fromView, bounds, features, usesOutline = outsideText != null)
+            val anchor = Anchor(timestamp, origin.fromView, bounds, RectF(label.frame), features, usesOutline = outsideText != null)
             var lastGood = origin
             for (index in sample + 1 until frames.size) {
                 val current = frames[index]
@@ -142,7 +144,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
                 anchors[id] = anchor
                 lost.remove(id)
             } else {
-                fallBackToOcr(id, freshGeometry, failedReplay = true)
+                fallBackToOcr(label, timestamp, freshGeometry, failedReplay = true)
             }
         }
         return poses()
@@ -157,7 +159,21 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         return tagDetector.find(frame.image, region, price)?.also { frame.outline = it }
     }
 
-    private fun fallBackToOcr(id: Long, freshGeometry: Boolean, failedReplay: Boolean = false) {
+    private fun fallBackToOcr(label: PriceLabel, timestamp: Long, freshGeometry: Boolean, failedReplay: Boolean = false) {
+        val id = label.id
+        val previous = anchors[id]
+        val latest = frames.lastOrNull()?.timestamp
+        if (previous != null && latest != null && latest - previous.lastGoodAt <= MOTION_GRACE_NS) {
+            // A delayed OCR result can change the layout while the previous anchor still follows the same print.
+            val rebased = Matrix()
+            if (rebased.setRectToRect(label.frame, previous.reference, Matrix.ScaleToFit.FILL)) {
+                rebased.postConcat(previous.fromView)
+                previous.fromView = rebased
+                previous.reference = RectF(label.frame)
+                previous.confirmedAt = maxOf(previous.confirmedAt, timestamp)
+                return
+            }
+        }
         val hadAnchor = anchors.remove(id) != null
         if (freshGeometry) {
             lost.remove(id)
@@ -167,7 +183,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     }
 
     private fun advance(anchor: Anchor, previous: Frame, current: Frame): Boolean {
-        if (current.timestamp - anchor.timestamp > MAX_UNCONFIRMED_NS) return false
+        if (current.timestamp - anchor.confirmedAt > MAX_UNCONFIRMED_NS) return false
         val gapMs = (current.timestamp - previous.timestamp) / 1_000_000L
         val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
         val tolerance = if (anchor.usesOutline) 8 else (minOf(anchor.bounds.width(), anchor.bounds.height()) * 0.18f).toInt().coerceIn(2, 5)
@@ -224,9 +240,9 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
 
     private companion object {
         const val TRACK_WIDTH = 480
-        const val MAX_FRAME_GAP_NS = 180_000_000L
-        const val MAX_UNCONFIRMED_NS = 850_000_000L
-        const val MOTION_GRACE_NS = 80_000_000L
+        const val MAX_FRAME_GAP_NS = 460_000_000L
+        const val MAX_UNCONFIRMED_NS = LIVE_CONFIRMED_PRICE_HOLD_MS * 1_000_000L
+        const val MOTION_GRACE_NS = 260_000_000L
         const val OUTLINE_PROBE_NS = 320_000_000L
     }
 }

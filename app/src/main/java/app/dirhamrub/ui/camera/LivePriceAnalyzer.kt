@@ -41,6 +41,7 @@ internal class LivePriceAnalyzer(
     private var lastVerifierRequest = -VERIFY_INTERVAL_MS
     private var missedReads = 0
     private var useNativeInput = false
+    private var nativeTrackingFrame = false
     private var lastNativeProbe = -NATIVE_PROBE_INTERVAL_MS
     private data class NativeRead(val timestamp: Long, val began: Long, val transform: Matrix, val boxes: Map<Long, Box>)
     private var nativeRead: NativeRead? = null
@@ -52,9 +53,12 @@ internal class LivePriceAnalyzer(
         if (request.transform != sensorToView || !pipeline.isLive(generation)) return@MlKitAnalyzer
         recoverOcr(TAG) {
             val detection = pipeline.detect(OcrMapper.map(output.getValue(recognizer)), generation) ?: return@recoverOcr
+            val confident = detection.prices.any { it.confident }
             // Some camera stacks work better on their native media image. Keep the successful path for this session.
-            if (detection.prices.any { it.confident }) useNativeInput = true
+            if (confident) useNativeInput = true
             publish(detection, request.timestamp, request.boxes)
+            // Native ML Kit holds the ImageProxy while reading. Let one frame reach the tracker on its own.
+            nativeTrackingFrame = confident && pipeline.frames.value.labels.any { it.embedded }
         }
     }
 
@@ -72,15 +76,22 @@ internal class LivePriceAnalyzer(
         try {
             val toView = sensorToView ?: return
             if (!pipeline.isLive(generation)) return
+            var tracked = false
             if (pipeline.tracksPrint()) {
                 val poses = recoverOcr(TAG) { motion.next(image, toView) }
-                if (poses != null) pipeline.setMotion(generation, poses)
-                else motion.reset()
+                if (poses != null) {
+                    pipeline.setMotion(generation, poses)
+                    tracked = poses.isNotEmpty()
+                } else motion.reset()
             } else {
                 motion.reset()
             }
             val now = SystemClock.uptimeMillis()
             if (nativeRead?.let { now - it.began >= NATIVE_PROBE_INTERVAL_MS } == true) nativeRead = null
+            if (nativeTrackingFrame) {
+                nativeTrackingFrame = false
+                if (tracked) return
+            }
             if (!reading && nativeRead == null && now - lastRead >= profile.minIntervalMs) {
                 if (useNativeInput || missedReads >= 2 && now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS) {
                     nativeRead = NativeRead(image.imageInfo.timestamp, now, toView, pipeline.trackedBoxes())

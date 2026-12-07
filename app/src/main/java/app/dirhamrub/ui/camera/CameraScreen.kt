@@ -540,10 +540,14 @@ private fun CameraContent(
             }
         }
         if (!paused) Reticle(topReserve, bottomReserve)
+        val overlayMotion = remember(pipeline) { PriceOverlayMotion() }
+        val followOnDisplay = !paused && !reduceMotionHere
         PriceOverlay(
             frame = frame,
             metrics = metrics,
             reveal = reveal,
+            motion = overlayMotion,
+            followOnDisplay = followOnDisplay,
             modifier = Modifier
                 .fillMaxSize()
                 .onSizeChanged { overlaySize = it }
@@ -560,7 +564,7 @@ private fun CameraContent(
                         }
                     }
                 }
-                .pointerInput(paused) {
+                .pointerInput(paused, overlayMotion, followOnDisplay) {
                     detectTapGestures(
                         onLongPress = { reveal.value = true },
                         onPress = {
@@ -572,10 +576,14 @@ private fun CameraContent(
                         },
                     ) { p ->
                         val current = frame.value
+                        val nowNs = System.nanoTime()
                         val hit = current.labels.lastOrNull { l ->
                             if (!current.isVisible(l)) return@lastOrNull false
-                            val pill = current.bounds(l).apply { inset(-hitSlop, -hitSlop) }
-                            pill.contains(p.x, p.y) || current.bounds(l, original = true).contains(p.x, p.y)
+                            fun bounds(original: Boolean) =
+                                if (followOnDisplay) overlayMotion.bounds(current, l, nowNs, original)
+                                else current.bounds(l, original)
+                            val pill = bounds(original = false).apply { inset(-hitSlop, -hitSlop) }
+                            pill.contains(p.x, p.y) || bounds(original = true).contains(p.x, p.y)
                         }
                         if (hit != null) {
                             sheet = hit

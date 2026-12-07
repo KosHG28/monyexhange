@@ -28,26 +28,31 @@ import kotlinx.coroutines.flow.collectLatest
  * перерисовывает Canvas без рекомпозиции.
  */
 @Composable
-fun PriceOverlay(
+internal fun PriceOverlay(
     frame: State<LabelFrame>,
     metrics: LabelMetrics,
     reveal: State<Boolean>,
+    motion: PriceOverlayMotion,
+    followOnDisplay: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current.density
-    // Часы тикают только во время появления плашки или акцента вписанной суммы.
+    // Часы тикают только во время появления или движения меток.
     val reduceMotion = LocalReduceMotion.current
     val clock = remember { mutableLongStateOf(0L) }
-    LaunchedEffect(frame, reduceMotion) {
+    LaunchedEffect(frame, motion, followOnDisplay, reduceMotion) {
+        motion.clear()
         if (reduceMotion) return@LaunchedEffect
-        snapshotFlow {
-            val current = frame.value
-            if (reveal.value) null else current.labels.maxOfOrNull {
-                if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
+        snapshotFlow { if (reveal.value) null else frame.value }.collectLatest { current ->
+            if (current == null) {
+                motion.clear()
+                return@collectLatest
             }
-        }.collectLatest { deadline ->
-            if (deadline == null) return@collectLatest
-            while (SystemClock.uptimeMillis() < deadline) {
+            if (followOnDisplay) motion.retarget(current, System.nanoTime())
+            val deadline = current.labels.maxOfOrNull {
+                if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
+            } ?: 0L
+            while (SystemClock.uptimeMillis() < deadline || motion.isMoving(System.nanoTime())) {
                 withFrameMillis { clock.longValue = SystemClock.uptimeMillis() }
             }
         }
@@ -96,6 +101,7 @@ fun PriceOverlay(
         val labels = current.labels
         if (labels.isEmpty()) return@Canvas
         val now = maxOf(clock.longValue, SystemClock.uptimeMillis())
+        val nowNs = System.nanoTime()
         drawIntoCanvas { canvas ->
             val c = canvas.nativeCanvas
             // Сначала обычные плашки, фокус — поверх.
@@ -107,12 +113,15 @@ fun PriceOverlay(
                     if (l.embedded) {
                         val accent = if (reduceMotion) 1f else ((now - l.shownAt) / EMBEDDED_ACCENT_MS.toFloat()).coerceIn(0f, 1f)
                         val pose = current.poses[l.id]
-                        if (pose != null) {
+                        val correction = if (followOnDisplay) motion.correction(current, l, nowNs) else null
+                        val transformed = correction != null || pose != null
+                        if (transformed) {
                             c.save()
-                            c.concat(pose)
+                            if (correction != null) c.concat(correction)
+                            if (pose != null) c.concat(pose)
                         }
                         drawEmbedded(c, l, a, paints, accent)
-                        if (pose != null) c.restore()
+                        if (transformed) c.restore()
                         continue
                     }
                     val tint = when {

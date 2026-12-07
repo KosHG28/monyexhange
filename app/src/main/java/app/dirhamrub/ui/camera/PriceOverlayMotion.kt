@@ -7,8 +7,8 @@ import app.dirhamrub.domain.price.PriceGeometryTransition
 /** Main-thread interpolation in preview coordinates, independent of the current OCR anchor. */
 internal class PriceOverlayMotion {
     private val transitions = mutableMapOf<Long, PriceGeometryTransition>()
-    private val raw = FloatArray(6)
-    private val adjusted = FloatArray(6)
+    private val raw = FloatArray(8)
+    private val adjusted = FloatArray(8)
     private val rotation = Matrix()
     private val correction = Matrix()
     private var lastVersion = -1L
@@ -43,7 +43,7 @@ internal class PriceOverlayMotion {
         corners(frame, label)
         transition.sample(nowNs, adjusted)
         if (adjusted.contentEquals(raw)) return null
-        return correction.takeIf { it.setPolyToPoly(raw, 0, adjusted, 0, 3) }
+        return correction.takeIf { it.setPolyToPoly(raw, 0, adjusted, 0, 4) || it.setPolyToPoly(raw, 0, adjusted, 0, 3) }
     }
 
     fun bounds(frame: LabelFrame, label: PriceLabel, nowNs: Long, original: Boolean = false): RectF =
@@ -57,6 +57,8 @@ internal class PriceOverlayMotion {
         raw[3] = rect.top
         raw[4] = rect.left
         raw[5] = rect.bottom
+        raw[6] = rect.right
+        raw[7] = rect.bottom
         if (label.angle != 0f) {
             rotation.setRotate(label.angle, label.pivotX, label.pivotY)
             rotation.mapPoints(raw)

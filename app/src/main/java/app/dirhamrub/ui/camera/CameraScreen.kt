@@ -599,6 +599,7 @@ private fun CameraContent(
                             sheet = hit
                         } else if (!paused) {
                             val view = previewHolder[0] ?: return@detectTapGestures
+                            pipeline.aimAtTag(p.x, p.y)
                             val point = view.meteringPointFactory.createPoint(p.x, p.y)
                             camera.cameraControl?.startFocusAndMetering(
                                 FocusMeteringAction.Builder(point).setAutoCancelDuration(3, TimeUnit.SECONDS).build(),

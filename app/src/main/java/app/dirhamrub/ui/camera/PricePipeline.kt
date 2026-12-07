@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.SystemClock
 import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.MC
 import app.dirhamrub.domain.Numbers
@@ -55,6 +56,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
     @Volatile private var viewHeight = 0f
     @Volatile private var topInset = 0f
     @Volatile private var bottomInset = 0f
+    private data class TagAim(val x: Float, val y: Float, val atMs: Long)
+    @Volatile private var tagAim: TagAim? = null
     @Volatile var paused: Boolean = false
         private set
 
@@ -167,6 +170,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         synchronized(this) {
             photoGeneration++
             paused = value
+            tagAim = null
             tracker.clear()
             shownAt.clear()
             colors.clear()
@@ -201,7 +205,22 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun readsMoroccanTags(): Boolean = spend == Currency.MAD
 
-    fun moroccanFocusRegion(): Box? = moroccanFocusWindow(viewWidth, viewHeight, topInset, bottomInset)
+    private fun activeTagAim(): TagAim? = tagAim?.takeIf { SystemClock.uptimeMillis() - it.atMs <= 2_500L }
+
+    fun moroccanFocusRegion(): Box? {
+        val aim = activeTagAim()
+        return moroccanFocusWindow(viewWidth, viewHeight, topInset, bottomInset, aim?.x, aim?.y)
+    }
+
+    fun tagAimRevision(): Long = tagAim?.atMs ?: 0L
+
+    fun aimAtTag(x: Float, y: Float) = synchronized(this) {
+        if (paused || !readsMoroccanTags() || x !in 0f..viewWidth || y !in topInset..(viewHeight - bottomInset)) return@synchronized
+        tagAim = TagAim(x, y, SystemClock.uptimeMillis())
+        tracker.clear()
+        lastTracked = emptyList()
+        publish()
+    }
 
     fun singlePriceRegion(): RectF? {
         val frame = _frames.value
@@ -249,11 +268,11 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     internal fun onPrices(
-        result: Detection, nowMs: Long, generation: Long, trackedBoxes: Map<Long, Box>,
+        result: Detection, nowMs: Long, generation: Long, trackedBoxes: Map<Long, Box>, aimRevision: Long,
         motion: (List<PriceLabel>, Set<Long>) -> Map<Long, Matrix?>,
     ) {
         synchronized(this) {
-            if (paused || generation != photoGeneration || result.parser !== parser) return
+            if (paused || generation != photoGeneration || result.parser !== parser || aimRevision != tagAimRevision()) return
             lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksPrint(), trackedBoxes = trackedBoxes)
             lastNowMs = nowMs
             publish(motion)
@@ -283,10 +302,11 @@ class PricePipeline(private val metrics: LabelMetrics) {
         colors.keys.retainAll(alive)
         contents.keys.retainAll(alive)
 
-        // Фокус — актуальная цена ближе всех к центру свободной части экрана (уверенные важнее догадок).
+        // Фокус — уверенная цена ближе всех к точке наведения.
         // Прежний фокус держим, пока он не заметно дальше нового: метка не прыгает от дрожания рук.
-        val cx = viewWidth / 2f
-        val cy = (topInset + viewHeight - bottomInset) / 2f
+        val aim = if (spend == Currency.MAD) activeTagAim() else null
+        val cx = aim?.x ?: viewWidth / 2f
+        val cy = aim?.y ?: (topInset + viewHeight - bottomInset) / 2f
         fun distance(t: TrackedPrice) = hypot(t.box.centerX - cx, t.box.centerY - cy)
         val current = lastTracked.filter { !it.isOld }
         val focusable = current.filter { it.confident }.ifEmpty { current }

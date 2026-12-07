@@ -18,6 +18,15 @@ class MoroccanFocusTest {
     }
 
     @Test
+    fun `a tap chooses a new search area without including the bottom controls`() {
+        val focus = requireNotNull(moroccanFocusWindow(590f, 1280f, 190f, 420f, 125f, 720f))
+
+        assertTrue(focus.contains(125f, 720f))
+        assertFalse(focus.contains(440f, 720f))
+        assertFalse(focus.contains(125f, 940f))
+    }
+
+    @Test
     fun `crop retries are limited alternate angles and stop when a price is found`() {
         val retry = MoroccanFocusRetry()
         assertNull(retry.nextAngle(0))
@@ -30,5 +39,7 @@ class MoroccanFocusTest {
         assertNull(retry.nextAngle(1000))
         retry.observed(false)
         assertEquals(0f, retry.nextAngle(1001))
+        retry.restart()
+        assertEquals(0f, retry.nextAngle(1020))
     }
 }

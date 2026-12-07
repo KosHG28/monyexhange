@@ -7,21 +7,28 @@ import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.PriceFeature
 import app.dirhamrub.domain.price.PriceLuma
 import app.dirhamrub.domain.price.PricePose
+import app.dirhamrub.domain.price.PriceTagDetector
+import app.dirhamrub.domain.price.PriceTagOutline
 import app.dirhamrub.domain.price.fitPricePose
 import app.dirhamrub.domain.price.followPrice
 import app.dirhamrub.domain.price.priceFeatures
+import app.dirhamrub.domain.price.priceTagOutline
+import kotlin.math.hypot
 
 /** Replays the frames that arrived while OCR was recognizing a price. Owned by the analysis thread. */
 internal class PriceMotionTracker {
     private class Frame(
         val timestamp: Long, val image: PriceLuma, val fromView: Matrix, val toView: Matrix,
-    )
+    ) {
+        var outline: PriceTagOutline? = null
+    }
 
     private class Anchor(
         val timestamp: Long,
         val fromView: Matrix,
         val bounds: RectF,
         var features: List<PriceFeature>,
+        val usesOutline: Boolean,
     ) {
         var pose = PricePose(bounds.centerX(), bounds.centerY())
         var lastGoodAt = timestamp
@@ -30,6 +37,7 @@ internal class PriceMotionTracker {
     private val frames = ArrayDeque<Frame>()
     private val anchors = mutableMapOf<Long, Anchor>()
     private val lost = mutableSetOf<Long>()
+    private val tagDetector = PriceTagDetector()
     private var row = ByteArray(0)
 
     fun reset() {
@@ -40,6 +48,15 @@ internal class PriceMotionTracker {
 
     fun hasFreshPose(id: Long): Boolean =
         anchors[id]?.let { it.lastGoodAt == frames.lastOrNull()?.timestamp } == true
+
+    fun findTagInView(region: Box): FloatArray? {
+        val frame = frames.lastOrNull() ?: return null
+        val area = RectF(region.left, region.top, region.right, region.bottom)
+        frame.fromView.mapRect(area)
+        val tag = tagDetector.find(frame.image, Box(area.left, area.top, area.right, area.bottom)) ?: return null
+        frame.outline = tag
+        return tag.coordinates().also { frame.toView.mapPoints(it) }
+    }
 
     fun next(image: ImageProxy, sensorToView: Matrix): Map<Long, Matrix?> {
         val step = (image.width + TRACK_WIDTH - 1) / TRACK_WIDTH
@@ -79,6 +96,9 @@ internal class PriceMotionTracker {
                 expired
             }
         }
+        current.outline = anchors.values.firstNotNullOfOrNull {
+            if (it.usesOutline && it.lastGoodAt == current.timestamp) priceTagOutline(it.features.map(PriceFeature::position)) else null
+        }
         frames += current
         return poses()
     }
@@ -97,12 +117,15 @@ internal class PriceMotionTracker {
             }
             val origin = frames[sample]
             val bounds = RectF(label.frame).also { origin.fromView.mapRect(it) }
-            val features = priceFeatures(origin.image, Box(bounds.left, bounds.top, bounds.right, bounds.bottom))
+            val price = Box(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            val outline = origin.outline?.takeIf { it.contains(price) }
+            val outsideText = outline?.trackingPoints(origin.image)
+            val features = outsideText ?: priceFeatures(origin.image, price)
             if (features.size < 2) {
                 fallBackToOcr(id, freshGeometry)
                 continue
             }
-            val anchor = Anchor(timestamp, origin.fromView, bounds, features)
+            val anchor = Anchor(timestamp, origin.fromView, bounds, features, usesOutline = outsideText != null)
             var tracked = true
             for (index in sample + 1 until frames.size) {
                 if (!advance(anchor, frames[index - 1], frames[index])) {
@@ -133,7 +156,7 @@ internal class PriceMotionTracker {
         if (current.timestamp - anchor.timestamp > MAX_UNCONFIRMED_NS) return false
         val gapMs = (current.timestamp - previous.timestamp) / 1_000_000L
         val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
-        val tolerance = (minOf(anchor.bounds.width(), anchor.bounds.height()) * 0.18f).toInt().coerceIn(2, 5)
+        val tolerance = if (anchor.usesOutline) 8 else (minOf(anchor.bounds.width(), anchor.bounds.height()) * 0.18f).toInt().coerceIn(2, 5)
         anchor.features = followPrice(previous.image, current.image, anchor.features, radius, tolerance)
         if (anchor.features.size < 2) return false
         anchor.pose = fitPricePose(anchor.features, anchor.bounds.centerX(), anchor.bounds.centerY(), anchor.pose)
@@ -153,12 +176,32 @@ internal class PriceMotionTracker {
         val (x, y, a, b) = anchor.pose
         val cx = anchor.bounds.centerX()
         val cy = anchor.bounds.centerY()
-        val delta = Matrix().apply {
+        val similarity = Matrix().apply {
             setValues(floatArrayOf(a, -b, x - a * cx + b * cy, b, a, y - b * cx - a * cy, 0f, 0f, 1f))
         }
+        val delta = perspective(anchor, similarity) ?: similarity
         return Matrix(anchor.fromView).apply {
             postConcat(delta)
             postConcat(latest.toView)
+        }
+    }
+
+    private fun perspective(anchor: Anchor, similarity: Matrix): Matrix? {
+        if (!anchor.usesOutline || anchor.features.size != 4) return null
+        val before = priceTagOutline(anchor.features.map(PriceFeature::origin)) ?: return null
+        val after = priceTagOutline(anchor.features.map(PriceFeature::position)) ?: return null
+        val warp = Matrix()
+        if (!warp.setPolyToPoly(before.coordinates(), 0, after.coordinates(), 0, 4)) return null
+        val b = anchor.bounds
+        val projected = floatArrayOf(b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom)
+        val expected = projected.copyOf()
+        warp.mapPoints(projected)
+        similarity.mapPoints(expected)
+        val tolerance = maxOf(3f, b.height() * 0.38f)
+        return warp.takeIf {
+            (projected.indices step 2).all { i ->
+                hypot(projected[i] - expected[i], projected[i + 1] - expected[i + 1]) <= tolerance
+            }
         }
     }
 

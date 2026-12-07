@@ -3,7 +3,7 @@ package app.dirhamrub.domain.price
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/** Interpolates three screen-space corners across tracking frames and fresh OCR layouts. */
+/** Interpolates screen-space corners across tracking frames and fresh OCR layouts. */
 internal class PriceGeometryTransition(initial: FloatArray, nowNs: Long) {
     private val start = initial.copyOf()
     private val target = initial.copyOf()

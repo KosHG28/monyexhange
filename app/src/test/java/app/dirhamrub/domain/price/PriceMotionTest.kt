@@ -4,11 +4,84 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PriceMotionTest {
     private val price = Box(26f, 20f, 84f, 48f)
+
+    @Test
+    fun `a static tag keeps its optical confirmation past the OCR timeout and recovers after blur`() {
+        val first = tag()
+        val motion = PriceMotion(0L, first, price, price)
+        assertTrue(motion.canFollow)
+        for (frame in 1..120) {
+            val now = frame * 40_000_000L
+            assertTrue(motion.advance(first, first, now))
+            assertTrue(now - motion.lastMatchAt < 120_000_000L)
+        }
+        val covered = PriceLuma(first.width, first.height)
+        assertFalse(motion.advance(first, covered, 4_840_000_000L))
+        assertEquals(4_800_000_000L, motion.lastGoodAt)
+        val moved = tag(dx = 8, dy = -12, exposure = -8)
+        assertTrue(motion.advance(first, moved, 4_960_000_000L))
+        assertEquals(4_960_000_000L, motion.lastMatchAt)
+        assertEquals(price.centerX + 8, motion.pose.x, 0.1f)
+        assertEquals(price.centerY - 12, motion.pose.y, 0.1f)
+        assertTrue(motion.advance(moved, tag(dx = 12, dy = -12), 5_000_000_000L))
+        assertEquals(price.centerX + 12, motion.pose.x, 0.1f)
+    }
+
+    @Test
+    fun `visible corners without the digits cannot refresh a print`() {
+        val first = tag()
+        val blank = PriceLuma(first.width, first.height, ByteArray(first.bytes.size) { 208.toByte() })
+        val corners = listOf(PricePoint(10, 10), PricePoint(105, 10), PricePoint(105, 58), PricePoint(10, 58))
+        for (point in corners) for (image in listOf(first, blank)) {
+            for (dx in 0..3) for (dy in 0..3) image.bytes[(point.y + dy) * image.width + point.x + dx] = 0
+        }
+        val motion = PriceMotion(0L, first, price, price, corners.map { PriceFeature(it, it) })
+        assertTrue(motion.advance(first, blank, 160_000_000L))
+        assertEquals(160_000_000L, motion.lastGoodAt)
+        assertEquals(0L, motion.lastMatchAt)
+    }
+
+    @Test
+    fun `a copied digit pattern reacquires motion after blur even after the camera buffer is reused`() {
+        val first = tag()
+        val pose = PricePose(62f, 34f) // Currency extends the overlay to the right of the digits.
+        val print = requireNotNull(PricePrint.capture(first, price, pose.x, pose.y))
+        first.bytes.fill(120)
+        assertNull(PricePrint.capture(first, price, pose.x, pose.y))
+        assertNull(print.locate(first, pose, 16))
+        val moved = tag(dx = -14, dy = 6, exposure = 21)
+        assertNull(print.locate(moved, pose, 1))
+        assertEquals(PricePose(48f, 40f), print.locate(moved, pose, 16))
+        assertNull(print.locate(tag(dx = 90), pose, 16))
+        assertNull(print.locate(moved, PricePose(-30f, -30f), 12))
+    }
+
+    @Test
+    fun `partially covering the amount cannot renew it just because the paper stayed in view`() {
+        val first = tag()
+        val pose = PricePose(price.centerX, price.centerY)
+        val print = requireNotNull(PricePrint.capture(first, price, pose.x, pose.y))
+        val covered = tag()
+        for (y in 20..48) for (x in 68..84) covered.bytes[y * covered.width + x] = 180.toByte()
+        assertNull(print.locate(covered, pose, 10))
+    }
+
+    @Test
+    fun `a portrait camera buffer can validate the original digits after rotating the tag`() {
+        val first = tag()
+        val rotated = first.upright(90)
+        val sideways = Box(first.height - price.bottom, price.left, first.height - price.top, price.right)
+        val print = requireNotNull(PricePrint.capture(rotated, sideways, sideways.centerX, sideways.centerY))
+        val pose = PricePose(price.centerX, price.centerY - 1f, 0f, -1f)
+        assertEquals(pose, print.locate(first, pose, 0))
+    }
 
     @Test
     fun `follows successive frames without a new OCR result`() {

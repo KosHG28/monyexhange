@@ -209,9 +209,8 @@ internal fun PriceOverlay(
 
 /**
  * Сумма, вписанная в ценник: подложка цвета бумаги с мягким краем закрывает старую цену,
- * сумма — цветом цифр, под ней красная черта (у старой цены — зачёркивание цветом цифр);
- * у цены в фокусе — тонкие красные уголки.
- * Подложка и сумма видны сразу. [accent] 0..1 задаёт движение черты и уголков.
+ * подчёркивание отличает перевод от оригинала, старая цена зачёркнута.
+ * Подложка и сумма видны сразу. [accent] 0..1 задаёт движение черты.
  */
 private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, paints: OverlayPaints, accent: Float) {
     val accentIn = easeOut(accent)
@@ -242,29 +241,6 @@ private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, pain
         c.drawRect(m.left, m.top, m.left + m.width() * accentIn, m.bottom, paints.patch)
     }
 
-    if (l.focused && accentIn > 0f) {
-        // Уголки сходятся к цене: от 1,25 размера к рамке.
-        val grow = 1f + 0.25f * (1f - accentIn)
-        val hw = f.width() / 2f * grow
-        val hh = f.height() / 2f * grow
-        val cx = f.centerX()
-        val cy = f.centerY()
-        val left = cx - hw
-        val right = cx + hw
-        val top = cy - hh
-        val bottom = cy + hh
-        val len = min(paints.cornerLen, min(f.width(), f.height()) / 3f)
-        paints.corner.color = paints.accent
-        paints.corner.alpha = (a * accentIn).toInt()
-        c.drawLine(left, top, left + len, top, paints.corner)
-        c.drawLine(left, top, left, top + len, paints.corner)
-        c.drawLine(right, top, right - len, top, paints.corner)
-        c.drawLine(right, top, right, top + len, paints.corner)
-        c.drawLine(left, bottom, left + len, bottom, paints.corner)
-        c.drawLine(left, bottom, left, bottom - len, paints.corner)
-        c.drawLine(right, bottom, right - len, bottom, paints.corner)
-        c.drawLine(right, bottom, right, bottom - len, paints.corner)
-    }
     if (tilted) c.restore()
 }
 

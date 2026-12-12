@@ -9,6 +9,20 @@ import org.junit.Test
 
 class PriceOcrProfileTest {
     @Test
+    fun `a previously checked but missed price can be rechecked once per survey`() {
+        val schedule = PriceScanSchedule(PriceOcrProfile.BALANCED)
+        val ids = listOf(1L, 2L)
+        schedule.surveyed(0)
+        assertEquals(1L, schedule.verification(90, ids) { false })
+        assertEquals(2L, schedule.verification(180, ids) { false })
+        schedule.surveyed(450)
+        assertEquals(2L, schedule.verification(550, ids, { true }) { it == 2L })
+        assertEquals(1L, schedule.verification(650, ids, { true }) { false })
+        assertNull(schedule.verification(750, ids, { true }) { false })
+        assertTrue(schedule.surveyDue(900))
+    }
+
+    @Test
     fun `alternate discovery with targeted reads without starving the rest of the shelf`() {
         val schedule = PriceScanSchedule(PriceOcrProfile.FLAGSHIP)
         assertTrue(schedule.surveyDue(0))

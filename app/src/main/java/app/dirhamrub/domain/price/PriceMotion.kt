@@ -2,6 +2,7 @@ package app.dirhamrub.domain.price
 
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** Small grayscale image and sparse points used to follow print between OCR frames. */
 internal class PriceLuma(val width: Int, val height: Int, val bytes: ByteArray = ByteArray(width * height)) {
@@ -30,6 +31,64 @@ internal data class PriceFeature(val origin: PricePoint, val position: PricePoin
 
 /** A similarity transform around the price center. A few noisy points must not warp the label. */
 internal data class PricePose(val x: Float, val y: Float, val a: Float = 1f, val b: Float = 0f)
+
+/** Сопровождение одной строки от кадра OCR. Кадры хранятся только в общем буфере анализатора. */
+internal class PriceMotion(
+    timestamp: Long, image: PriceLuma, bounds: Box, digits: Box, outline: List<PriceFeature>? = null,
+) {
+    val usesOutline = outline != null
+    private val cx = bounds.centerX
+    private val cy = bounds.centerY
+    private val tolerance = if (usesOutline) 8 else (minOf(bounds.width, bounds.height) * 0.18f).toInt().coerceIn(2, 5)
+    private val print = PricePrint.capture(image, digits, cx, cy)
+    private var lastSearchAt = timestamp
+    var features = outline ?: priceFeatures(image, bounds)
+        private set
+    val canFollow = features.size >= 2 || print != null
+    var pose = PricePose(cx, cy)
+        private set
+    var lastGoodAt = timestamp
+        private set
+    var lastMatchAt = timestamp
+        private set
+
+    fun advance(previous: PriceLuma, current: PriceLuma, nowNs: Long): Boolean {
+        val gapMs = (nowNs - lastGoodAt) / 1_000_000L
+        val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
+        val next = followPrice(previous, current, features, radius, tolerance)
+        if (next.size >= 2) {
+            features = next
+            pose = fitPricePose(next, cx, cy, pose)
+            if (nowNs - lastMatchAt >= PRINT_CHECK_NS && print?.locate(current, pose, radius = 1) != null) {
+                lastMatchAt = nowNs
+            }
+        } else {
+            // После смаза мелкие опорные точки могут оказаться за пределами окна поиска.
+            // Ищем строку от последнего удачного положения, не накапливая ошибки прогноза.
+            if (print == null || lastSearchAt > lastGoodAt && nowNs - lastSearchAt < RETRY_NS) return false
+            lastSearchAt = nowNs
+            pose = print.locate(current, pose, radius = minOf(radius * 2, 20)) ?: return false
+            lastMatchAt = nowNs
+            features = features.mapNotNull { feature ->
+                val x = feature.origin.x - cx
+                val y = feature.origin.y - cy
+                val px = (pose.x + pose.a * x - pose.b * y).roundToInt()
+                val py = (pose.y + pose.b * x + pose.a * y).roundToInt()
+                if (px in PATCH_RADIUS until current.width - PATCH_RADIUS &&
+                    py in PATCH_RADIUS until current.height - PATCH_RADIUS) {
+                    feature.copy(position = PricePoint(px, py))
+                } else null
+            }
+        }
+        lastGoodAt = nowNs
+        return true
+    }
+
+    private companion object {
+        const val PRINT_CHECK_NS = 120_000_000L
+        const val RETRY_NS = 50_000_000L
+    }
+}
 
 internal fun fitPricePose(
     points: List<PriceFeature>, cx: Float, cy: Float, previous: PricePose,

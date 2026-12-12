@@ -234,7 +234,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
     internal fun verification(schedule: PriceScanSchedule, nowMs: Long, fresh: (Long) -> Boolean): Verification? = synchronized(this) {
         val frame = _frames.value
         val ids = frame.labels.filter { !it.isOld && !it.unsure && frame.isVisible(it) && fresh(it.id) }.map { it.id }
-        val id = schedule.verification(nowMs, ids, tracker::needsVerification) ?: return@synchronized null
+        val id = schedule.verification(nowMs, ids, { tracker.missedSurvey(it, nowMs) }, tracker::needsVerification)
+            ?: return@synchronized null
         val label = frame.labels.first { it.id == id }
         val area = RectF(label.frame)
         frame.poses[id]?.mapRect(area)
@@ -255,16 +256,25 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
     }
 
-    fun setMotion(generation: Long, poses: Map<Long, Matrix?>) {
+    internal fun setMotion(generation: Long, update: PriceMotionTracker.Update) {
         synchronized(this) {
             if (paused || generation != photoGeneration || !tracksMotion()) return
-            val expired = tracker.expireVisible(SystemClock.uptimeMillis())
+            val poses = update.poses
+            val now = SystemClock.uptimeMillis()
+            val expired = tracker.expireVisible(now)
+            val confirmed = tracker.confirmPrints(update.matchingPrints, now)
             // Null means the optical tracker has exhausted its grace period. A later
             // reading in the same part of the screen may belong to a different shelf.
             val lost = if (poses.containsValue(null)) poses.filterValues { it == null }.keys else emptySet()
             if (lost.isNotEmpty()) tracker.forget(lost)
-            if (expired.isNotEmpty() || lastTracked.any { it.id in lost }) {
-                lastTracked = lastTracked.filterNot { it.id in expired || it.id in lost }
+            if (expired.isNotEmpty() || lastTracked.any { it.id in lost || it.alpha < 1f && it.id in confirmed }) {
+                lastTracked = lastTracked.mapNotNull {
+                    when {
+                        it.id in expired || it.id in lost -> null
+                        it.id in confirmed -> it.copy(alpha = 1f)
+                        else -> it
+                    }
+                }
                 publish()
             }
             val frame = _frames.value

@@ -133,7 +133,7 @@ class MoroccanPriceTagsTest {
         val smallFirst = word("3", 344f, 711f, 48f, 92f)
         val smallSecond = word("3", 403f, 723f, 48f, 95f)
         val symbols = listOf(largeOne, largeZero, smallFirst, smallSecond)
-        val words = splitMoroccanDigits("1033", symbols).orEmpty()
+        val words = splitPriceDigits("1033", symbols, requireRaised = false).orEmpty()
         val price = parser.parse(listOf(OcrBlock(listOf(OcrLine(words))))).single()
 
         assertEquals(BigDecimal("10.33"), price.value)
@@ -143,7 +143,7 @@ class MoroccanPriceTagsTest {
         assertEquals("10.95", combineSplitPriceReads("10", ",9 5"))
         assertEquals(null, combineSplitPriceReads("10", "9"))
         assertEquals(null, combineSplitPriceReads("10", "950"))
-        assertEquals(null, splitMoroccanDigits("11033", symbols))
+        assertEquals(null, splitPriceDigits("11033", symbols, requireRaised = false))
     }
 
     @Test

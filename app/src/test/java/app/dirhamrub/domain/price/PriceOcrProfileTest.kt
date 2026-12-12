@@ -9,6 +9,25 @@ import org.junit.Test
 
 class PriceOcrProfileTest {
     @Test
+    fun `alternate discovery with targeted reads without starving the rest of the shelf`() {
+        val schedule = PriceScanSchedule(PriceOcrProfile.FLAGSHIP)
+        assertTrue(schedule.surveyDue(0))
+        schedule.surveyed(0)
+        val targets = listOf(1L, 2L, 3L)
+        assertEquals(2L, schedule.verification(90, targets) { it == 2L })
+        assertEquals(1L, schedule.verification(180, targets) { it == 2L })
+        assertEquals(3L, schedule.verification(270, targets) { false })
+        assertNull(schedule.verification(360, targets) { false })
+        assertTrue(schedule.surveyDue(420))
+        assertNull(schedule.verification(420, targets) { true })
+        schedule.surveyed(440)
+        assertNull(schedule.verification(530, targets) { false })
+        assertEquals(2L, schedule.verification(620, targets) { it == 2L })
+        assertNull(schedule.verification(710, targets) { it == 2L })
+        assertEquals(4L, schedule.verification(800, targets + 4L) { false })
+    }
+
+    @Test
     fun `media class or flagship memory and cores opt into the secondary recognizer`() {
         assertEquals(PriceOcrProfile.FLAGSHIP, priceOcrProfile(false, 8_000_000_000, 8, 0))
         assertEquals(PriceOcrProfile.FLAGSHIP, priceOcrProfile(false, 7_000_000_000, 6, 33))

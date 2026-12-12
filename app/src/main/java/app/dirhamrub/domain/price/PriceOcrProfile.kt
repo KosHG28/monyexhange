@@ -19,6 +19,30 @@ internal enum class PriceOcrProfile(
 
 internal const val LIVE_CONFIRMED_PRICE_HOLD_MS = 1_200L
 
+/** Full-frame discovery must continue on a shelf even when one price is perfectly tracked. */
+internal class PriceScanSchedule(private val profile: PriceOcrProfile) {
+    private var lastSurvey = -1_000L
+    private val checked = mutableMapOf<Long, Long>()
+
+    fun surveyed(nowMs: Long) {
+        lastSurvey = nowMs
+    }
+
+    fun surveyDue(nowMs: Long) = nowMs - lastSurvey >= profile.scanIntervalMs(hasMotion = true)
+
+    /** In between surveys, re-read each new tag once, prioritising conflicting readings.
+     * A stable price needs no continuous OCR. The optical tracker runs on every frame. */
+    fun verification(nowMs: Long, visible: List<Long>, disputed: (Long) -> Boolean): Long? {
+        checked.keys.retainAll(visible)
+        if (surveyDue(nowMs)) return null
+        val next = visible.firstOrNull { id ->
+            disputed(id) && (checked[id] ?: Long.MIN_VALUE) < lastSurvey
+        } ?: visible.firstOrNull { it !in checked } ?: return null
+        checked[next] = nowMs
+        return next
+    }
+}
+
 internal fun useNativePriceRead(
     hasMotion: Boolean, prefersNative: Boolean, missedReads: Int, canProbe: Boolean, confirmedFocus: Boolean = false,
 ): Boolean = !hasMotion && (prefersNative && !confirmedFocus || missedReads >= 2 && canProbe)

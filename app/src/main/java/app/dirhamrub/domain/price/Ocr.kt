@@ -130,3 +130,22 @@ private const val HEIGHT_SLACK = 1.08f
 
 /** Блок OCR — несколько соседних строк. */
 data class OcrBlock(val lines: List<OcrLine>)
+
+/** A single ML Kit element can contain both the large and small printed digits. */
+internal fun splitPriceDigits(text: String, symbols: List<OcrWord>, requireRaised: Boolean): List<OcrWord>? {
+    if (symbols.size !in 3..6 || symbols.joinToString("") { it.text } != text ||
+        symbols.any { it.text.length != 1 || !it.text[0].isDigit() }) return null
+    val whole = symbols.dropLast(2)
+    val cents = symbols.takeLast(2)
+    val height = whole.minOf { it.height }
+    if (height <= 0f || cents.any { it.height !in 0.2f * height..0.67f * height } ||
+        cents.first().box.centerX <= whole.last().box.centerX) return null
+    fun join(parts: List<OcrWord>) = OcrWord(parts.joinToString("") { it.text },
+        parts.map { it.box }.reduce(Box::union), parts.maxOf { it.height })
+    val major = join(whole)
+    val minor = join(cents)
+    // Only the Moroccan layout also accepts a smaller column on a shared baseline.
+    if (requireRaised && (minor.box.bottom > major.box.top + height * 0.7f ||
+            minor.box.left - major.box.right !in -height * 0.12f..height * 0.35f)) return null
+    return listOf(major, minor)
+}

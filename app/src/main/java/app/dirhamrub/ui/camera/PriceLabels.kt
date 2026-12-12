@@ -80,7 +80,7 @@ data class LabelFrame(
     val poses: Map<Long, Matrix?> = emptyMap(),
     val outsideFocus: Set<Long> = emptySet(),
 ) {
-    val focus: PriceLabel? get() = labels.firstOrNull { it.focused && it.id !in outsideFocus }
+    val focus: PriceLabel? get() = labels.firstOrNull { it.focused && isVisible(it) }
 
     fun isVisible(label: PriceLabel): Boolean =
         label.id !in outsideFocus && (!poses.containsKey(label.id) || poses[label.id] != null)

@@ -46,6 +46,7 @@ class PriceCurrency(
     val decimals: Int = 2,
     internal val japaneseYen: Boolean = false,
     internal val moroccanDirham: Boolean = false,
+    internal val raisedCents: Boolean = decimals == 2,
 ) {
     /** Как выглядит число-цена в этой валюте. */
     internal val number: Regex = run {
@@ -122,7 +123,7 @@ class PriceCurrency(
         /** Донг: «45.000đ», «45,000 VND»; одиночная d/đ сразу после числа — тоже донг. */
         val VND = PriceCurrency(
             currency(words("VND", "VNĐ", "DONG") + "|₫|(?<![A-Za-z])[đd](?![A-Za-z])"),
-            BigDecimal("1000"), BigDecimal("100000000"), dotThousands = true, longRunDigits = 10,
+            BigDecimal("1000"), BigDecimal("100000000"), dotThousands = true, longRunDigits = 10, raisedCents = false,
         )
 
         /**
@@ -174,6 +175,7 @@ class PriceCurrency(
                 decimals = if (c.digits == 3) 3 else 2,
                 japaneseYen = c == Currency.JPY,
                 moroccanDirham = c == Currency.MAD,
+                raisedCents = c.digits == 2,
             )
         }
 
@@ -209,9 +211,10 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     fun parse(blocks: List<OcrBlock>, bounds: Box? = null): List<PriceCandidate> {
         val raw = ArrayList<Raw>()
-        val priceBlocks = if (currency.moroccanDirham) moroccanPriceTags(blocks) else blocks
+        val grouped = if (currency.moroccanDirham) moroccanPriceTags(blocks) else blocks
+        val priceBlocks = if (currency.raisedCents) mergeSuperscripts(grouped) else grouped
         for ((blockIndex, block) in priceBlocks.withIndex()) {
-            val lines = mergeSuperscripts(block.lines)
+            val lines = block.lines
             val blockText = lines.joinToString("\n") { it.text }
             val blockHasCurrency = currency.pattern.containsMatchIn(blockText)
             lines.forEachIndexed { index, line ->
@@ -454,32 +457,39 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     /**
      * Копейки верхним индексом: мелкие «95» справа сверху от крупного «79» → «79.95».
-     * Индекс может попасть в ту же строку или в соседнюю строку блока.
+     * Paddle может выделить копейки отдельным блоком. За пределами своего блока
+     * присоединяем только изолированную пару цифр с однозначным положением.
      */
-    private fun mergeSuperscripts(lines: List<OcrLine>): List<OcrLine> {
-        val all = lines.flatMap { it.words }
-        if (all.size < 2) return lines
+    private fun mergeSuperscripts(blocks: List<OcrBlock>): List<OcrBlock> {
+        val detached = blocks.mapNotNull { it.lines.singleOrNull()?.words?.singleOrNull() }
+            .filter { TWO_DIGITS.matches(it.text) }
         val replaced = HashMap<OcrWord, OcrWord>()
         val removed = HashSet<OcrWord>()
-        for (big in all) {
-            if (big in removed || !ENDS_WITH_INT.containsMatchIn(big.text)) continue
-            val bh = big.box.height
-            val small = all.firstOrNull { s ->
-                s !== big && s !in removed && !replaced.containsKey(s) &&
-                    TWO_DIGITS.matches(s.text) &&
-                    s.box.height < SUPERSCRIPT_RATIO * bh &&
-                    s.box.left >= big.box.right - 0.25f * bh &&
-                    s.box.left <= big.box.right + 0.6f * bh &&
-                    s.box.top >= big.box.top - 0.3f * bh &&
-                    s.box.top <= big.box.top + 0.3f * bh
-            } ?: continue
-            replaced[big] = OcrWord(big.text + "." + small.text, big.box.union(small.box), big.height)
-            removed += small
+        for (block in blocks) {
+            val words = block.lines.flatMap { it.words }
+            for (big in words) {
+                if (big in removed || !ENDS_WITH_INT.containsMatchIn(big.text)) continue
+                val h = big.box.height
+                fun raised(s: OcrWord) = s !== big && s !in removed && s !in replaced &&
+                    TWO_DIGITS.matches(s.text) && s.box.height < SUPERSCRIPT_RATIO * h &&
+                    s.box.left - big.box.right in -0.25f * h..0.6f * h &&
+                    s.box.top - big.box.top in -0.3f * h..0.3f * h
+                val small = words.firstOrNull(::raised) ?: detached.singleOrNull { s ->
+                    raised(s) && s.box.height >= 0.2f * h && s.box.bottom < big.box.centerY + 0.2f * h &&
+                        s.box.left - big.box.right in -0.08f * h..0.28f * h
+                } ?: continue
+                replaced[big] = OcrWord(big.text + "." + small.text, big.box.union(small.box), big.height)
+                removed += small
+            }
         }
-        if (replaced.isEmpty()) return lines
-        return lines.map { line ->
-            line.copy(words = line.words.filter { it !in removed }.map { replaced[it] ?: it })
-        }.filter { it.words.isNotEmpty() }
+        if (replaced.isEmpty()) return blocks
+        return blocks.mapNotNull { block ->
+            val lines = block.lines.mapNotNull { line ->
+                val words = line.words.filter { it !in removed }.map { replaced[it] ?: it }
+                if (words.isEmpty()) null else line.copy(words = words)
+            }
+            if (lines.isEmpty()) null else OcrBlock(lines)
+        }
     }
 
     /**
@@ -567,7 +577,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         private val PHONE_PREFIX = Regex("""\+\s?971[\d \-()]*""")
 
         private val UNIT_AFTER = Regex(
-            """^\s?(?:%|(?:ml|cl|l|ltr|ltrs|litre|litres|liter|liters|g|gm|gms|gr|grams?|kg|kgs|mg|cm|mm|m|pcs|pc|pieces?|oz|lb|lbs|x|mah|gb|tb|mb|w|v|in|inch|ft|pack|pk|ct|cal|kcal|sachets?|tabs?|caps?)(?![A-Za-z]))""",
+            """^\s?(?:[%٪]|(?:мл|л|г|гр|кг|мг|см|мм|м|шт|ml|cl|l|ltr|ltrs|litre|litres|liter|liters|g|gm|gms|gr|grams?|kg|kgs|mg|cm|mm|m|pcs|pc|pieces?|oz|lb|lbs|x|mah|gb|tb|mb|w|v|in|inch|ft|pack|pk|ct|cal|kcal|sachets?|tabs?|caps?)(?!\p{L}))""",
             RegexOption.IGNORE_CASE,
         )
         private val BAD_BEFORE = Regex(

@@ -11,6 +11,103 @@ class PriceTrackerTest {
         PriceCandidate(BigDecimal(value), Box(x, y, x + 100f, y + 40f), score, hasCurrency = true, isOld = false)
 
     @Test
+    fun `a different digit after a pan needs verification at the moving print and preserves its identity`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val first = cand("28.95", 100f)
+        tracker.update(listOf(first), 0, true)
+        val id = tracker.update(listOf(first), 100, true).single().id
+        val moved = cand("28.35", 330f)
+        val pending = tracker.update(listOf(moved), 430, true, mapOf(id to moved.box)).single()
+        assertTrue(tracker.needsVerification(id))
+        assertEquals(first.value, pending.value)
+        assertFalse(pending.observed)
+        val next = cand("28.35", 355f)
+        val accepted = tracker.update(listOf(next), 570, true, mapOf(id to next.box), verificationId = id).single()
+        assertEquals(id, accepted.id)
+        assertEquals(next.value, accepted.value)
+        assertEquals(next.box, accepted.box)
+        assertFalse(tracker.needsVerification(id))
+        assertTrue(accepted.observed)
+    }
+
+    @Test
+    fun `close-up cannot spawn a new price or borrow another tag with an equal amount`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val left = cand("18.95", 50f)
+        val right = cand("18.95", 235f)
+        val pair = listOf(left, right)
+        tracker.update(pair, 0, true)
+        val ids = tracker.update(pair, 100, true).associate { it.box to it.id }
+        val id = ids.getValue(left.box)
+        val other = cand("31.95", 235f)
+        for (now in listOf(200L, 300L)) {
+            val result = tracker.update(listOf(other, cand("19.95", 440f)), now, true, verificationId = id)
+            assertEquals(ids, result.associate { it.box to it.id })
+            assertTrue(result.none { it.observed })
+        }
+        tracker.update(listOf(cand("12.95", 50f)), 400, true, verificationId = id)
+        val original = tracker.update(pair, 500, true)
+        assertTrue(original.all { it.value == left.value })
+        assertFalse(tracker.needsVerification(id))
+        assertEquals(ids, original.associate { it.box to it.id })
+    }
+
+    @Test
+    fun `a checking crop missing the currency cannot shrink the embedded price`() {
+        val tracker = PriceTracker()
+        val original = cand("19.95", 100f).copy(extent = Box(45f, 100f, 200f, 140f))
+        tracker.update(listOf(original), 0, true)
+        val id = tracker.update(listOf(original), 80, true).single().id
+        val close = cand("19.95", 105f).copy(hasCurrency = false)
+        val held = tracker.update(listOf(close), 180, true, verificationId = id).single()
+        assertEquals(original.extent, held.extent)
+        assertFalse(held.observed)
+        assertTrue(held.hasCurrency)
+    }
+
+    @Test
+    fun `a cropped read does not age hidden neighbours or provide missing survey hits`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val first = cand("18", 10f)
+        val second = cand("19", 240f)
+        tracker.update(listOf(first), 0, true)
+        val id = tracker.update(listOf(first, second), 110, true).single().id
+        repeat(5) {
+            val read = tracker.update(listOf(first, second), 150L + it * 90, true, verificationId = id)
+            assertEquals(id, read.single().id)
+        }
+        assertEquals(2, tracker.update(listOf(first, second), 650, true).size)
+    }
+
+    @Test
+    fun `missing cents or a dropped decimal separator cannot replace a live complete price`() {
+        for (reading in listOf("28", "2895")) {
+            val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+            val first = cand("28.95", 100f)
+            tracker.update(listOf(first), 0, true)
+            val id = tracker.update(listOf(first), 100, true).single().id
+            for (now in listOf(200L, 300L, 480L)) {
+                val held = tracker.update(listOf(cand(reading, 102f)), now, true).single()
+                assertEquals(first.value, held.value)
+                assertFalse(held.observed)
+            }
+            assertEquals(setOf(id), tracker.expireVisible(1300))
+        }
+    }
+
+    @Test
+    fun `losing a visual anchor invalidates pending checks even if the next tag is in the same place`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val price = cand("19", 100f)
+        tracker.update(listOf(price), 0, true)
+        val id = tracker.update(listOf(price), 90, true).single().id
+        tracker.forget(setOf(id))
+        assertTrue(tracker.update(listOf(price), 190, true, verificationId = id).isEmpty())
+        assertTrue(tracker.update(listOf(price), 280, true).isEmpty())
+        assertTrue(tracker.update(listOf(price), 370, true).single().id != id)
+    }
+
+    @Test
     fun `a short loss of centimes holds the complete price at that spot`() {
         val tracker = PriceTracker()
         val whole = cand("28", 100f)

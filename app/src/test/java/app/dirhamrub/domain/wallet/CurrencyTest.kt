@@ -120,10 +120,35 @@ class CurrencyTest {
     }
 
     @Test
+    fun `сокращения и альтернативные названия страны находятся первыми`() {
+        val queries = mapOf(
+            "ZA" to listOf("ЮАР", "юар", "Ю.А.Р.", "Южная Африка", "южно африканская", "South Africa", "ZA", "Кейптаун"),
+            "AE" to listOf("Эмираты", "Объединенные Арабс", "UAE"),
+            "AU" to listOf("Australia", "AU", "Голд Кост", "Голд‑Кост"),
+            "BY" to listOf("Белоруссия"),
+            "GB" to listOf("Англия", "UK", "Соединённое Королевство"),
+            "KG" to listOf("Кыргызстан"),
+            "MA" to listOf("Morocco", "Касабланка"),
+            "NL" to listOf("Голландия"),
+            "TH" to listOf("Тайланд"),
+            "US" to listOf("US", "USA", "Соединённые Штаты Америки"),
+        )
+        for ((iso, names) in queries) {
+            for (name in names) {
+                val matches = CurrencySearch.countries(name)
+                assertEquals(name, iso, matches.firstOrNull()?.iso)
+                assertEquals(name, matches.distinctBy { it.iso }, matches)
+            }
+        }
+    }
+
+    @Test
     fun `поиск валюты — по названию, коду и стране`() {
         val home = Currency.entries.filter { it == Currency.RUB || it.cbr }
         assertEquals(listOf(Currency.INR), CurrencySearch.currencies("индийская", home))
         assertTrue(Currency.IDR in CurrencySearch.currencies("индонезия", home))
+        assertEquals(listOf(Currency.ZAR), CurrencySearch.currencies("ЮАР", home))
+        assertEquals(listOf(Currency.AUD), CurrencySearch.currencies("Australia", home))
         assertTrue(CurrencySearch.currencies("шри-ланк", home).isEmpty())
         assertEquals(home, CurrencySearch.currencies("", home))
     }

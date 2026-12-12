@@ -21,6 +21,22 @@ class PriceGeometryTransitionTest {
     }
 
     @Test
+    fun `embedded text starts at the latest print even when the previous transition is running`() {
+        val transition = PriceGeometryTransition(first, 0)
+        transition.retarget(moved, 32_000_000, tracked = true, embedded = true)
+        assertArrayEquals(moved, transition.at(32_000_000), 0f)
+        val next = moved.mapIndexed { i, value -> value + if (i % 2 == 0) 24f else 8f }.toFloatArray()
+        assertFalse(transition.targets(next))
+        transition.retarget(next, 64_000_000, tracked = true, embedded = true)
+        assertTrue(transition.targets(next))
+        assertArrayEquals(next, transition.at(64_000_000), 0f)
+        assertTrue(transition.at(72_000_000)[0] > next[0])
+        transition.retarget(rebased, 73_000_000, tracked = false, embedded = true)
+        assertArrayEquals(rebased, transition.at(73_000_000), 0f)
+        assertFalse(transition.isMoving(73_000_000))
+    }
+
+    @Test
     fun `a fresh OCR anchor continues from the position currently visible`() {
         val transition = PriceGeometryTransition(first, 0)
         transition.retarget(moved, 32_000_000)

@@ -21,7 +21,7 @@ data class TrackedPrice(
     val angle: Float = 0f,
     /** Высота цифр «как на ценнике», сглаженная. */
     val height: Float = box.height,
-    /** This OCR frame saw the price, as opposed to a label held through a missing result. */
+    /** This OCR frame measured new geometry. A matching crop only confirms the amount. */
     val observed: Boolean = true,
 )
 
@@ -70,6 +70,8 @@ class PriceTracker(
     ) {
         var pendingValue: BigDecimal? = null
         var pendingAt = 0L
+        var lastPrintMs = lastSeenMs
+        val lastEvidenceMs: Long get() = maxOf(lastSeenMs, lastPrintMs)
         val box: Box get() = Box(left, top, right, bottom)
         val extent: Box get() = Box(left - extentLeft, top - extentTop, right + extentRight, bottom + extentBottom)
     }
@@ -88,6 +90,22 @@ class PriceTracker(
 
     internal fun needsVerification(id: Long): Boolean =
         tracks.any { it.id == id && it.pendingValue != null }
+
+    internal fun missedSurvey(id: Long, nowMs: Long): Boolean =
+        tracks.any { it.id == id && nowMs - it.lastSeenMs >= confirmedHoldMs / 2 }
+
+    /** Only a match against the original digits can bridge an OCR gap. Corners alone can follow a shelf. */
+    internal fun confirmPrints(ids: Set<Long>, nowMs: Long): Set<Long> {
+        if (ids.isEmpty()) return emptySet()
+        val confirmed = HashSet<Long>()
+        for (t in tracks) {
+            if (t.id in ids && t.shown && t.confident && !t.isOld && t.pendingValue == null && !expired(t, nowMs)) {
+                t.lastPrintMs = nowMs
+                confirmed += t.id
+            }
+        }
+        return confirmed
+    }
 
     /** Drop expired results on preview frames without counting them as OCR misses. */
     internal fun expireVisible(nowMs: Long): Set<Long> {
@@ -112,6 +130,7 @@ class PriceTracker(
         for (t in scanned) t.history = (t.history shl 1) and windowMask
 
         val matched = HashSet<Track>()
+        val measured = HashSet<Track>()
         for (c in candidates.sortedByDescending { it.score }) {
             val printed = if (alignToPrint && c.confident && !c.isOld) {
                 scanned.filter { it.shown && it.confident && !it.isOld && it !in matched }
@@ -135,12 +154,16 @@ class PriceTracker(
                 )
                 tracks += t
                 matched += t
+                measured += t
             } else {
-                if (verificationId != null && track.value.compareTo(c.value) == 0) {
-                    // This close-up confirms the digits only. Its tighter crop can omit
-                    // the currency mark, so keep following the original full-frame box.
+                val digitsOnly = track.hasCurrency && !c.hasCurrency && !c.isOld && alignToPrint &&
+                    trackedBoxes[track.id]?.let { it.iou(c.box) >= PRINT_OVERLAP } == true
+                if ((verificationId != null || digitsOnly) && track.value.compareTo(c.value) == 0) {
+                    // A close-up or a survey missing the currency confirms only the digits.
+                    // Keep the full label and its camera-frame reference.
                     track.pendingValue = null
                     track.history = track.history or 1
+                    track.lastSeenMs = nowMs
                     matched += track
                     continue
                 }
@@ -180,6 +203,7 @@ class PriceTracker(
                 track.history = track.history or 1
                 track.lastSeenMs = nowMs
                 matched += track
+                measured += track
             }
         }
 
@@ -202,7 +226,7 @@ class PriceTracker(
             if (alignToPrint && it.confident) (it.history and (it.history ushr 1)).countTrailingZeroBits()
             else Int.SIZE_BITS
         }.thenByDescending { Integer.bitCount(it.history) }.thenByDescending { it.score }
-        fun position(t: Track) = if (t.lastSeenMs == nowMs && t in matched) t.box else trackedBoxes[t.id] ?: t.box
+        fun position(t: Track) = if (t in measured) t.box else trackedBoxes[t.id] ?: t.box
         val complete = shown.filter { it.completeSplit && it.confident && !it.isOld }
         for (t in shown.filter { it.confident || !anyConfident }.sortedWith(priority)) {
             val box = position(t)
@@ -217,7 +241,7 @@ class PriceTracker(
             .take(maxLabels)
             .map { t ->
                 TrackedPrice(t.id, t.value, t.box, t.score, t.hasCurrency, t.isOld, alpha(t, nowMs),
-                    t.confident, t.extent, t.angle, t.height, observed = t.lastSeenMs == nowMs && t in matched)
+                    t.confident, t.extent, t.angle, t.height, observed = t in measured)
             }
     }
 
@@ -240,7 +264,10 @@ class PriceTracker(
         val previous = eligible.singleOrNull {
             it.shown && it.confident && it.isOld == candidate.isOld && it.value.compareTo(candidate.value) == 0
         } ?: return null
-        if (previous in matched || nowMs - previous.lastSeenMs > holdMs / 2) return null
+        // A live survey can take longer than the ordinary short hold. Reuse an unambiguous
+        // nearby label, unless the original print is still independently visible.
+        val stillVisible = previous.lastPrintMs > previous.lastSeenMs && nowMs - previous.lastPrintMs < PRINT_RECENCY_MS
+        if (previous in matched || expired(previous, nowMs) || stillVisible) return null
         val priorBox = trackedBoxes[previous.id] ?: previous.box
         val maxDistance = maxOf(3f * priorBox.height, 0.75f * priorBox.width)
         return previous.takeIf { priorBox.centerDistance(candidate.box) <= maxDistance }
@@ -252,10 +279,10 @@ class PriceTracker(
 
     private fun holdFor(t: Track): Long = if (t.confident && !t.isOld) confirmedHoldMs else holdMs
 
-    private fun expired(t: Track, nowMs: Long): Boolean = nowMs - t.lastSeenMs >= holdFor(t)
+    private fun expired(t: Track, nowMs: Long): Boolean = nowMs - t.lastEvidenceMs >= holdFor(t)
 
     private fun alpha(t: Track, nowMs: Long): Float {
-        val missing = nowMs - t.lastSeenMs
+        val missing = nowMs - t.lastEvidenceMs
         val hold = holdFor(t)
         val fadeStart = hold - holdMs / 2
         if (missing <= fadeStart) return 1f
@@ -282,6 +309,7 @@ class PriceTracker(
     }
 
     private companion object {
+        const val PRINT_RECENCY_MS = 180L
         const val PRINT_OVERLAP = 0.55f
         const val NEAR_FACTOR = 1.5f
         const val MIN_IOU = 0.3f

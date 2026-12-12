@@ -66,6 +66,89 @@ class PriceTrackerTest {
     }
 
     @Test
+    fun `a confirmed crop keeps the full label through missed surveys without moving its anchor`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val price = cand("199.00", 50f).copy(extent = Box(50f, 100f, 220f, 140f))
+        tracker.update(listOf(price), 0, true)
+        val original = tracker.update(listOf(price), 100, true).single()
+        val crop = cand("199", 180f).copy(hasCurrency = false)
+        val boxes = mapOf(original.id to crop.box)
+        for (now in 900L..5_000L step 800L) {
+            tracker.update(emptyList(), now - 300, true, boxes)
+            val label = tracker.update(listOf(crop), now, true, boxes, original.id).single()
+            assertEquals(original.id, label.id)
+            assertEquals(original.extent, label.extent)
+            assertFalse(label.observed)
+            assertEquals(1f, label.alpha, 0f)
+            assertTrue(tracker.expireVisible(now + 600).isEmpty())
+        }
+        assertEquals(setOf(original.id), tracker.expireVisible(4_900 + LIVE_CONFIRMED_PRICE_HOLD_MS))
+    }
+
+    @Test
+    fun `a survey missing DHS keeps covering the currency when the same digits are being tracked`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val full = cand("199.00", 50f).copy(extent = Box(50f, 100f, 210f, 140f))
+        tracker.update(listOf(full), 0, true)
+        val shown = tracker.update(listOf(full), 100, true).single()
+        val digits = cand("199.00", 90f).copy(hasCurrency = false)
+        val next = tracker.update(listOf(digits), 540, true, mapOf(shown.id to digits.box)).single()
+        assertEquals(shown.extent, next.extent)
+        assertFalse(next.observed)
+        assertEquals(1f, next.alpha, 0f)
+    }
+
+    @Test
+    fun `a single moving tag is still one price when the next survey takes longer than 200 ms`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val original = cand("199", 50f)
+        tracker.update(listOf(original), 0, true)
+        val id = tracker.update(listOf(original), 100, true).single().id
+        val moved = cand("199", 52f, y = 185f)
+        val reacquired = tracker.update(listOf(moved), 640, true).single()
+        assertEquals(id, reacquired.id)
+        assertEquals(moved.box, reacquired.box)
+        assertEquals(id, tracker.update(listOf(moved), 1080, true).single().id)
+    }
+
+    @Test
+    fun `a verified print stays fully visible across long OCR gaps without renewing neighbours`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val prices = listOf(cand("199", 50f), cand("299", 400f))
+        tracker.update(prices, 0, true)
+        val (left, right) = tracker.update(prices, 100, true)
+        val ids = setOf(left.id)
+        for (now in 200L..8_000L step 100L) {
+            tracker.confirmPrints(ids, now)
+            if (now == 1300L) assertEquals(setOf(right.id), tracker.expireVisible(now))
+            if (now % 500 == 0L) {
+                val held = tracker.update(emptyList(), now, true).first()
+                assertEquals(left.id, held.id)
+                assertFalse(held.observed)
+                assertEquals(1f, held.alpha, 0f)
+            }
+        }
+        assertTrue(tracker.missedSurvey(left.id, 8_000))
+        tracker.confirmPrints(ids, 10_000)
+        assertEquals(ids, tracker.expireVisible(10_000))
+    }
+
+    @Test
+    fun `a print match never confirms missing cents or replaces OCR agreement`() {
+        val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
+        val price = cand("199.25", 10f)
+        tracker.update(listOf(price), 0, true)
+        val id = tracker.update(listOf(price), 100, true).single().id
+        val partial = cand("199", 10f)
+        for (now in 200L..1200L step 100L) {
+            val label = tracker.update(listOf(partial), now, true).single()
+            assertEquals(price.value, label.value)
+            tracker.confirmPrints(setOf(id), now)
+        }
+        assertEquals(setOf(id), tracker.expireVisible(1300))
+    }
+
+    @Test
     fun `a cropped read does not age hidden neighbours or provide missing survey hits`() {
         val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
         val first = cand("18", 10f)

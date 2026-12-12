@@ -30,14 +30,17 @@ internal class PriceScanSchedule(private val profile: PriceOcrProfile) {
 
     fun surveyDue(nowMs: Long) = nowMs - lastSurvey >= profile.scanIntervalMs(hasMotion = true)
 
-    /** In between surveys, re-read each new tag once, prioritising conflicting readings.
-     * A stable price needs no continuous OCR. The optical tracker runs on every frame. */
-    fun verification(nowMs: Long, visible: List<Long>, disputed: (Long) -> Boolean): Long? {
+    /** Check new or missed prices at most once per survey. Conflicts take priority. */
+    fun verification(
+        nowMs: Long, visible: List<Long>, missed: (Long) -> Boolean = { false }, disputed: (Long) -> Boolean,
+    ): Long? {
         checked.keys.retainAll(visible)
         if (surveyDue(nowMs)) return null
         val next = visible.firstOrNull { id ->
             disputed(id) && (checked[id] ?: Long.MIN_VALUE) < lastSurvey
-        } ?: visible.firstOrNull { it !in checked } ?: return null
+        } ?: visible.firstOrNull { it !in checked }
+            ?: visible.filter { missed(it) && checked.getValue(it) < lastSurvey }.minByOrNull { checked.getValue(it) }
+            ?: return null
         checked[next] = nowMs
         return next
     }

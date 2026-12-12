@@ -14,7 +14,9 @@ internal class PriceGeometryTransition(initial: FloatArray, nowNs: Long) {
     private var leadX = 0f
     private var leadY = 0f
 
-    fun retarget(next: FloatArray, nowNs: Long, tracked: Boolean = false): Boolean {
+    fun targets(corners: FloatArray): Boolean = target.contentEquals(corners)
+
+    fun retarget(next: FloatArray, nowNs: Long, tracked: Boolean = false, embedded: Boolean = false): Boolean {
         val elapsed = nowNs - updatedAt
         val stationary = next.contentEquals(target) || tracked && next.indices.all { abs(next[it] - target[it]) < 0.25f }
         if (stationary && leadX == 0f && leadY == 0f) {
@@ -28,8 +30,14 @@ internal class PriceGeometryTransition(initial: FloatArray, nowNs: Long) {
         val farFromInk = centerDistance(start, next) > maxOf(12f, height * 1.25f)
         updateLead(next, elapsed, tracked)
         next.copyInto(target)
-        // After a large OCR re-lock, a tween would drag the amount across unrelated print.
-        duration = if (!tracked && farFromInk) 0L else elapsed.coerceIn(16_000_000L, 40_000_000L)
+        // The camera is already displaying this frame. Interpolating from the previous
+        // position would expose the underlying digits for another full camera frame.
+        if (embedded) next.copyInto(start)
+        duration = when {
+            embedded -> if (leadX == 0f && leadY == 0f) 0L else 12_000_000L
+            !tracked && farFromInk -> 0L
+            else -> elapsed.coerceIn(16_000_000L, 40_000_000L)
+        }
         updatedAt = nowNs
         return moved
     }

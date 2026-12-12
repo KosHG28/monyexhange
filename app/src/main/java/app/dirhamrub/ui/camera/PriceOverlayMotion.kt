@@ -27,7 +27,8 @@ internal class PriceOverlayMotion {
             active += label.id
             corners(frame, label)
             val transition = transitions.getOrPut(label.id) { PriceGeometryTransition(raw, nowNs) }
-            if (transition.retarget(raw, nowNs, sameAnchor && frame.poses[label.id] != null)) moved = true
+            val tracked = sameAnchor && frame.poses[label.id] != null
+            if (transition.retarget(raw, nowNs, tracked, label.embedded)) moved = true
         }
         transitions.keys.retainAll(active)
         lastVersion = frame.version
@@ -40,15 +41,16 @@ internal class PriceOverlayMotion {
     fun correction(frame: LabelFrame, label: PriceLabel, nowNs: Long): Matrix? {
         val transition = transitions[label.id] ?: return null
         corners(frame, label)
+        // Canvas can receive a new frame before snapshotFlow has retargeted the animation.
+        if (label.embedded && !transition.targets(raw)) return null
         transition.sample(nowNs, adjusted)
         if (adjusted.contentEquals(raw)) return null
-        if (!label.embedded) return correction.apply {
+        return correction.apply {
             setTranslate(
                 (adjusted[0] + adjusted[6] - raw[0] - raw[6]) / 2f,
                 (adjusted[1] + adjusted[7] - raw[1] - raw[7]) / 2f,
             )
         }
-        return correction.takeIf { it.setPolyToPoly(raw, 0, adjusted, 0, 4) || it.setPolyToPoly(raw, 0, adjusted, 0, 3) }
     }
 
     fun bounds(frame: LabelFrame, label: PriceLabel, nowNs: Long, original: Boolean = false): RectF =

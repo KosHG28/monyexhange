@@ -110,9 +110,9 @@ internal class LivePriceAnalyzer(
             }
             var tracked = false
             if (pipeline.tracksMotion()) {
-                val poses = recoverOcr(TAG) { motion.next(image, toView) }
-                if (poses != null) {
-                    pipeline.setMotion(generation, poses)
+                val update = recoverOcr(TAG) { motion.next(image, toView, pipeline.frames.value.labels) }
+                if (update != null) {
+                    pipeline.setMotion(generation, update)
                     tracked = pipeline.frames.value.focus?.id?.let(motion::hasFreshPose) == true
                 } else motion.reset()
             } else {

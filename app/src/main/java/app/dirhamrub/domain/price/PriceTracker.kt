@@ -27,7 +27,8 @@ data class TrackedPrice(
 
 /**
  * Стабилизирует цены между кадрами:
- * - сопоставляет находку с меткой прошлых кадров по значению и близости (центр или IoU);
+ * - у подтверждённой живой метки сначала проверяет место печати с учётом оптического движения;
+ * - новое значение в этом месте принимает после двух согласованных чтений;
  * - сглаживает рамку плашек и сохраняет измеренную геометрию кадра для вписанной цены;
  * - показывает метку после [minHits] попаданий из [window] последних кадров;
  * - держит метку [holdMs] после пропажи, во второй половине срока — плавно гасит;
@@ -46,7 +47,7 @@ class PriceTracker(
 ) {
     private class Track(
         val id: Long,
-        val value: BigDecimal,
+        var value: BigDecimal,
         var left: Float,
         var top: Float,
         var right: Float,
@@ -67,6 +68,8 @@ class PriceTracker(
         var lastSeenMs: Long,
         var shown: Boolean = false,
     ) {
+        var pendingValue: BigDecimal? = null
+        var pendingAt = 0L
         val box: Box get() = Box(left, top, right, bottom)
         val extent: Box get() = Box(left - extentLeft, top - extentTop, right + extentRight, bottom + extentBottom)
     }
@@ -78,6 +81,13 @@ class PriceTracker(
     fun clear() {
         tracks.clear()
     }
+
+    internal fun forget(ids: Set<Long>) {
+        tracks.removeAll { it.id in ids }
+    }
+
+    internal fun needsVerification(id: Long): Boolean =
+        tracks.any { it.id == id && it.pendingValue != null }
 
     /** Drop expired results on preview frames without counting them as OCR misses. */
     internal fun expireVisible(nowMs: Long): Set<Long> {
@@ -94,15 +104,23 @@ class PriceTracker(
     fun update(
         candidates: List<PriceCandidate>, nowMs: Long, alignToPrint: Boolean = false,
         trackedBoxes: Map<Long, Box> = emptyMap(),
+        verificationId: Long? = null,
     ): List<TrackedPrice> {
-        for (t in tracks) t.history = (t.history shl 1) and windowMask
+        // A close-up is evidence about exactly one price. It must not discover new tags,
+        // age the histories of its neighbours or count as a second read of those tags.
+        val scanned = if (verificationId == null) tracks else tracks.filter { it.id == verificationId && it.shown }
+        for (t in scanned) t.history = (t.history shl 1) and windowMask
 
-        val byValue = if (tracks.size >= 8 && candidates.size >= 4) tracks.groupBy { it.value.stripTrailingZeros() } else null
         val matched = HashSet<Track>()
         for (c in candidates.sortedByDescending { it.score }) {
-            val eligible = if (byValue == null) tracks else byValue[c.value.stripTrailingZeros()].orEmpty()
-            val track = bestMatch(c, eligible, matched, trackedBoxes)
-                ?: if (alignToPrint) recoverMovedPrice(c, candidates, eligible, matched, trackedBoxes, nowMs) else null
+            val printed = if (alignToPrint && c.confident && !c.isOld) {
+                scanned.filter { it.shown && it.confident && !it.isOld && it !in matched }
+                    .maxByOrNull { (trackedBoxes[it.id] ?: it.box).iou(c.box) }
+                    ?.takeIf { (trackedBoxes[it.id] ?: it.box).iou(c.box) >= PRINT_OVERLAP }
+            } else null
+            if (verificationId != null && printed == null) continue
+            val track = printed ?: bestMatch(c, scanned, matched, trackedBoxes)
+                ?: if (alignToPrint) recoverMovedPrice(c, candidates, scanned, matched, trackedBoxes, nowMs) else null
             if (track == null) {
                 val t = Track(
                     id = nextId++, value = c.value,
@@ -118,6 +136,30 @@ class PriceTracker(
                 tracks += t
                 matched += t
             } else {
+                if (verificationId != null && track.value.compareTo(c.value) == 0) {
+                    // This close-up confirms the digits only. Its tighter crop can omit
+                    // the currency mark, so keep following the original full-frame box.
+                    track.pendingValue = null
+                    track.history = track.history or 1
+                    matched += track
+                    continue
+                }
+                if (track.value.compareTo(c.value) != 0) {
+                    // A single bad digit must not move the anchor or extend the old amount's lifetime.
+                    val repeated = track.pendingValue?.compareTo(c.value) == 0 &&
+                        nowMs - track.pendingAt in 1..confirmedHoldMs
+                    track.pendingValue = c.value
+                    track.pendingAt = nowMs
+                    if (!repeated || track.lostFraction(c) && !expired(track, nowMs)) {
+                        matched += track
+                        continue
+                    }
+                    track.value = c.value
+                    track.completeSplit = false
+                    track.hasCurrency = false
+                    track.history = 0b11 and windowMask
+                }
+                track.pendingValue = null
                 // Optical replay needs a box measured on the OCR frame, not an average of different frames.
                 val placement = if (alignToPrint && (track.confident || c.confident)) 1f else smoothing
                 track.left += placement * (c.box.left - track.left)
@@ -144,6 +186,7 @@ class PriceTracker(
         val it = tracks.iterator()
         while (it.hasNext()) {
             val t = it.next()
+            if (t !in matched && (verificationId == null || verificationId == t.id)) t.pendingValue = null
             if (!t.shown && Integer.bitCount(t.history) >= minHits) t.shown = true
             val shouldRemove = if (t.shown) expired(t, nowMs) else t.history == 0
             if (shouldRemove) it.remove()
@@ -159,7 +202,7 @@ class PriceTracker(
             if (alignToPrint && it.confident) (it.history and (it.history ushr 1)).countTrailingZeroBits()
             else Int.SIZE_BITS
         }.thenByDescending { Integer.bitCount(it.history) }.thenByDescending { it.score }
-        fun position(t: Track) = if (t in matched) t.box else trackedBoxes[t.id] ?: t.box
+        fun position(t: Track) = if (t.lastSeenMs == nowMs && t in matched) t.box else trackedBoxes[t.id] ?: t.box
         val complete = shown.filter { it.completeSplit && it.confident && !it.isOld }
         for (t in shown.filter { it.confident || !anyConfident }.sortedWith(priority)) {
             val box = position(t)
@@ -174,8 +217,15 @@ class PriceTracker(
             .take(maxLabels)
             .map { t ->
                 TrackedPrice(t.id, t.value, t.box, t.score, t.hasCurrency, t.isOld, alpha(t, nowMs),
-                    t.confident, t.extent, t.angle, t.height, observed = t.lastSeenMs == nowMs)
+                    t.confident, t.extent, t.angle, t.height, observed = t.lastSeenMs == nowMs && t in matched)
             }
+    }
+
+    /** A partial read of 28.95 can look like 28 or 2895. Keep the complete print until it expires. */
+    private fun Track.lostFraction(candidate: PriceCandidate): Boolean {
+        if (candidate.splitPrice != null || !completeSplit && value.stripTrailingZeros().scale() <= 0) return false
+        return candidate.value.compareTo(value.setScale(0, RoundingMode.DOWN)) == 0 ||
+            candidate.value.compareTo(value.movePointRight(value.scale())) == 0
     }
 
     private fun recoverMovedPrice(
@@ -232,6 +282,7 @@ class PriceTracker(
     }
 
     private companion object {
+        const val PRINT_OVERLAP = 0.55f
         const val NEAR_FACTOR = 1.5f
         const val MIN_IOU = 0.3f
         const val SAME_PLACE_IOU = 0.3f

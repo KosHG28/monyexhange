@@ -739,9 +739,9 @@ private fun CameraContent(
                     cardQuote = selectedQuote,
                     viaUnionPay = quote.viaUnionPay,
                     comparison = comparison,
-                    onOpen = { sheet = frame.value.labels.firstOrNull { it.id == info.id } },
+                    onOpen = { sheet = frame.value.focus?.takeIf { it.id == info.id && it.value == info.value } },
                     onAdd = {
-                        val label = frame.value.labels.firstOrNull { it.id == info.id }
+                        val label = frame.value.focus?.takeIf { it.id == info.id && it.value == info.value }
                         if (label != null && (label.unsure || label.sourceCurrency?.let { it != wallet.spend } == true)) sheet = label
                         else if (label != null) basket = basket + info.value.toPlainString()
                     },

@@ -113,6 +113,38 @@ class PriceParserTest {
     }
 
     @Test
+    fun `small raised cents from another detection belong to the same price`() {
+        val big = w("28", 100f, h = 60f)
+        val fraction = w("95", big.box.right + 4f, y = 101f, h = 25f)
+        val blocks = listOf(OcrBlock(listOf(OcrLine(listOf(w("€", 70f), big)))),
+            OcrBlock(listOf(OcrLine(listOf(fraction)))))
+        val found = PriceParser(PriceCurrency.EUR).parse(blocks).single()
+        assertEquals(BigDecimal("28.95"), found.value)
+        assertEquals(big.box.union(fraction.box), found.box)
+        assertTrue(found.hasCurrency)
+        val separate = fraction.copy(box = Box(176f, 136f, 206f, 161f))
+        val differentLine = listOf(blocks.first(), OcrBlock(listOf(OcrLine(listOf(separate)))))
+        assertEquals(BigDecimal("28"), PriceParser(PriceCurrency.EUR).parse(differentLine).single().value)
+        val yen = OcrBlock(listOf(OcrLine(listOf(w("¥", 70f), big))))
+        assertEquals(BigDecimal("28"), PriceParser(PriceCurrency.of("JPY")).parse(listOf(yen, blocks.last())).single().value)
+    }
+
+    @Test
+    fun `combined digits need raised cents outside the Moroccan layout`() {
+        val whole = listOf(w("1", 0f), w("2", 24f))
+        val raised = listOf(w("9", 50f, h = 20f), w("5", 62f, h = 20f))
+        val baseline = listOf(w("9", 50f, y = 120f, h = 20f), w("5", 62f, y = 120f, h = 20f))
+        val words = requireNotNull(splitPriceDigits("1295", whole + raised, requireRaised = true))
+        assertEquals(listOf("12.95"), values(OcrLine(words)))
+        assertTrue(splitPriceDigits("1295", whole + baseline, requireRaised = true) == null)
+    }
+
+    @Test
+    fun `weights and percentages do not become prices in mixed scripts`() {
+        for (text in listOf("500 мл", "12,50 кг", "100 г", "20٪", "24 шт")) assertTrue(text, values(line(text)).isEmpty())
+    }
+
+    @Test
     fun `копейки верхним индексом`() {
         val big = w("79", 10f, y = 100f, h = 60f)
         val sup = w("95", big.box.right + 3f, y = 102f, h = 26f)

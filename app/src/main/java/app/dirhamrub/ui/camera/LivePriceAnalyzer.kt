@@ -13,10 +13,11 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.core.graphics.createBitmap
 import app.dirhamrub.domain.price.Box
-import app.dirhamrub.domain.price.MoroccanFocusPass
-import app.dirhamrub.domain.price.MoroccanFocusRetry
+import app.dirhamrub.domain.price.PriceFocusPass
+import app.dirhamrub.domain.price.PriceFocusRetry
 import app.dirhamrub.domain.price.PriceLuma
 import app.dirhamrub.domain.price.PriceOcrProfile
+import app.dirhamrub.domain.price.PriceScanSchedule
 import app.dirhamrub.domain.price.upright
 import app.dirhamrub.domain.price.useNativePriceRead
 import app.dirhamrub.domain.wallet.Currency
@@ -43,12 +44,13 @@ internal class LivePriceAnalyzer(
     private var bytes = ByteArray(0)
     private var focusLuma = ByteArray(0)
     private var focusPixels = IntArray(0)
-    private val focusRetry = MoroccanFocusRetry().apply { restart() }
+    private val focusRetry = PriceFocusRetry()
+    private val schedule = PriceScanSchedule(profile)
     private var aimRevision = 0L
+    private var tapped = false
     private var row = ByteArray(0)
     private var reading = false
     private var lastRead = -1_000L
-    private var lastFullScan = -1_000L
     private var lastPaddleAt = -PADDLE_INTERVAL_MS
     private var paddleRetryAt = 0L
     private var missedReads = 0
@@ -72,10 +74,10 @@ internal class LivePriceAnalyzer(
         if (request.transform != sensorToView || request.aimRevision != pipeline.tagAimRevision() ||
             !pipeline.isLive(generation)) return@MlKitAnalyzer
         recoverOcr(TAG) {
-            val blocks = OcrMapper.map(output.getValue(recognizer), moroccan = pipeline.readsMoroccanTags())
+            val blocks = OcrMapper.map(output.getValue(recognizer), currency = pipeline.spendCurrency())
             val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
-            val confident = detection.prices.any { it.confident }
-            if (pipeline.readsMoroccanTags()) focusRetry.observed(confident)
+            val confident = detection.prices.any { it.confident && !it.isOld }
+            focusRetry.observed(confident)
             // Some camera stacks work better on their native media image. Keep the successful path for this session.
             prefersNative = confident
             if (confident) missedReads = 0 else missedReads++
@@ -101,7 +103,7 @@ internal class LivePriceAnalyzer(
             if (aimRevision != revision) {
                 aimRevision = revision
                 focusRetry.restart()
-                motion.reset()
+                tapped = true
                 paddleRead = null
                 paddleRetryAt = 0L
                 lastPaddleAt = -PADDLE_INTERVAL_MS
@@ -124,13 +126,24 @@ internal class LivePriceAnalyzer(
                 paddleRetryAt = now + PADDLE_FALLBACK_MS
             }
             if (!reading && nativeRead == null && now - lastRead >= profile.readIntervalMs(tracked)) {
+                if (tapped) {
+                    tapped = false
+                    val pass = focusRetry.nextPass(now)
+                    if (pass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, pass) } == true) return
+                }
+                if (tracked && !schedule.surveyDue(now)) {
+                    val target = pipeline.verification(schedule, now, motion::hasFreshPose) ?: return
+                    // This is an independent, contrast-enhanced ML Kit read of the original
+                    // camera pixels, even when the last survey was done by Paddle.
+                    if (recoverOcr(TAG) { recognize(image, toView, now, revision, target.pass, target) } == true) return
+                }
+                val focusPass = if (!tracked) focusRetry.nextPass(now) else null
+                if (focusPass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, focusPass) } == true) return
                 if (paddle?.available() == true && now >= paddleRetryAt) {
                     if (now - lastPaddleAt < PADDLE_INTERVAL_MS) return
                     if (recoverOcr(TAG) { startPaddle(paddle, image, toView, now, revision) } == true) return
                 }
                 paddle?.fallbackUsed()
-                val focusPass = if (pipeline.readsMoroccanTags()) focusRetry.nextPass(now) else null
-                if (focusPass != null && recoverOcr(TAG) { recognize(image, toView, now, revision, tracked, focusPass) } == true) return
                 // Only use camera-owned images to reacquire a price. Detached input releases the camera frame immediately.
                 val confirmedFocus = pipeline.frames.value.focus?.unsure == false
                 if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS, confirmedFocus)) {
@@ -138,8 +151,8 @@ internal class LivePriceAnalyzer(
                     lastNativeProbe = now
                     lastRead = now
                     handedToCameraX = recoverOcr(TAG) { nativeAnalyzer.analyze(image); true } == true
-                    if (!handedToCameraX) nativeRead = null
-                } else if (recoverOcr(TAG) { recognize(image, toView, now, revision, tracked) } != true) {
+                    if (handedToCameraX) schedule.surveyed(now) else nativeRead = null
+                } else if (recoverOcr(TAG) { recognize(image, toView, now, revision) } != true) {
                     missedReads++
                 }
             }
@@ -149,20 +162,20 @@ internal class LivePriceAnalyzer(
     }
 
     private fun recognize(
-        image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long, tracked: Boolean, focusPass: MoroccanFocusPass? = null,
+        image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long, focusPass: PriceFocusPass? = null,
+        verification: PricePipeline.Verification? = null,
     ): Boolean {
         val info = image.imageInfo
         val timestamp = info.timestamp
         val trackedBoxes = pipeline.trackedBoxes()
         val rotation = info.rotationDegrees
         val viewToImage = viewToBuffer(image, sensorToView) ?: return false
-        val focus = if (focusPass != null) pipeline.moroccanFocusRegion() ?: return false else null
-        val outline = if (focus != null && focusPass == MoroccanFocusPass()) motion.findTagInView(focus) else null
-        val region = if (focus == null) scanRegion(image, viewToImage, now, tracked) else {
-            val area = outline?.let(::tagCrop) ?: RectF(focus.left, focus.top, focus.right, focus.bottom)
+        val focus = if (focusPass != null && verification == null) pipeline.priceFocusRegion() ?: return false else null
+        val outline = if (focus != null && focusPass?.angle == 0f) motion.findTagInView(focus, focusPass.invert) else null
+        val area = verification?.area ?: outline?.let(::tagCrop) ?: focus?.let { RectF(it.left, it.top, it.right, it.bottom) }
+        val crop = if (area == null) Rect(0, 0, image.width, image.height) else {
             boundedRegion(image, viewToImage, area) ?: return false
         }
-        val crop = region ?: Rect(0, 0, image.width, image.height)
         val width = crop.width()
         val height = crop.height()
         val viewToCrop = Matrix(viewToImage).apply { postTranslate(-crop.left.toFloat(), -crop.top.toFloat()) }
@@ -196,23 +209,28 @@ internal class LivePriceAnalyzer(
             throw error
         }
         lastRead = now
-        if (region == null) lastFullScan = now
+        if (area == null) schedule.surveyed(now)
         reading = true
         task.addOnCompleteListener(executor) { result ->
             try {
                 recoverOcr(TAG) {
                     if (!pipeline.isLive(generation) || sensorToView != this.sensorToView ||
                         revision != pipeline.tagAimRevision()) return@recoverOcr
-                    val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform, pipeline.readsMoroccanTags())
+                    val blocks = OcrMapper.map(if (result.isSuccessful) result.result else null, transform, pipeline.spendCurrency())
                     val detection = pipeline.detect(blocks, generation) ?: return@recoverOcr
-                    val found = detection.prices.any { it.confident }
-                    if (pipeline.readsMoroccanTags()) focusRetry.observed(found)
+                    if (verification != null) {
+                        if (motion.hasFreshPose(verification.id)) {
+                            publish(detection, timestamp, trackedBoxes, revision, verification.id)
+                        }
+                        return@recoverOcr
+                    }
+                    val found = detection.prices.any { it.confident && !it.isOld }
+                    focusRetry.observed(found)
                     if (found) {
                         missedReads = 0
                         prefersNative = false
                     } else {
                         missedReads++
-                        if (region != null) lastFullScan = -1_000L
                     }
                     publish(detection, timestamp, trackedBoxes, revision)
                 }
@@ -228,7 +246,7 @@ internal class LivePriceAnalyzer(
         engine: FlagshipPriceRecognizer, image: ImageProxy, sensorToView: Matrix, now: Long, revision: Long,
     ): Boolean {
         val currency = pipeline.spendCurrency()
-        val region = pipeline.paddleSearchRegion() ?: return false
+        val region = pipeline.visibleRegion() ?: return false
         val viewToBuffer = viewToBuffer(image, sensorToView) ?: return false
         val crop = boundedRegion(image, viewToBuffer, RectF(region.left, region.top, region.right, region.bottom)) ?: return false
         val width = crop.width()
@@ -276,23 +294,22 @@ internal class LivePriceAnalyzer(
             engine.fallbackUsed()
             return
         }
-        if (request.currency == Currency.MAD) focusRetry.observed(true)
+        // A timeout or miss must leave the survey due so ML Kit gets the very next frame.
+        schedule.surveyed(request.began)
+        focusRetry.observed(true)
         prefersNative = false
         missedReads = 0
         engine.primaryUsed()
         publish(detection, request.timestamp, request.boxes, request.aimRevision)
     }
 
-    private fun publish(detection: PricePipeline.Detection, timestamp: Long, trackedBoxes: Map<Long, Box>, revision: Long) {
-        pipeline.onPrices(detection, SystemClock.uptimeMillis(), generation, trackedBoxes, revision) { labels, fresh ->
-            motion.sync(labels, fresh, timestamp, findOutline = pipeline.readsMoroccanTags())
+    private fun publish(
+        detection: PricePipeline.Detection, timestamp: Long, trackedBoxes: Map<Long, Box>, revision: Long,
+        verificationId: Long? = null,
+    ) {
+        pipeline.onPrices(detection, SystemClock.uptimeMillis(), generation, trackedBoxes, revision, verificationId) { labels, fresh ->
+            motion.sync(labels, fresh, timestamp)
         }
-    }
-
-    private fun scanRegion(image: ImageProxy, viewToImage: Matrix, now: Long, tracked: Boolean): Rect? {
-        if (now - lastFullScan >= profile.scanIntervalMs(tracked)) return null
-        val area = pipeline.singlePriceRegion() ?: return null
-        return boundedRegion(image, viewToImage, area)?.takeIf { it.width() * it.height() <= image.width * image.height * 0.65f }
     }
 
     private fun boundedRegion(image: ImageProxy, viewToImage: Matrix, area: RectF): Rect? {

@@ -10,7 +10,8 @@ import app.dirhamrub.domain.price.OcrWord
 import app.dirhamrub.domain.price.glyphHeight
 import app.dirhamrub.domain.price.lineAngle
 import app.dirhamrub.domain.price.paddlePriceBlocks
-import app.dirhamrub.domain.price.splitMoroccanDigits
+import app.dirhamrub.domain.price.splitPriceDigits
+import app.dirhamrub.domain.wallet.Currency
 import com.google.mlkit.vision.text.Text
 import kotlin.math.hypot
 
@@ -19,14 +20,14 @@ object OcrMapper {
     internal fun mapPaddle(readings: List<PaddlePriceRead>, transform: Matrix): List<OcrBlock> =
         paddlePriceBlocks(readings.mapNotNull { it.toLine(transform::mapPoints) })
 
-    fun map(text: Text?, transform: Matrix? = null, moroccan: Boolean = false): List<OcrBlock> {
+    fun map(text: Text?, transform: Matrix? = null, currency: Currency): List<OcrBlock> {
         if (text == null) return emptyList()
         val blocks = ArrayList<OcrBlock>(text.textBlocks.size)
         for (block in text.textBlocks) {
             val lines = ArrayList<OcrLine>(block.lines.size)
             for (line in block.lines) {
                 val words = ArrayList<OcrWord>(line.elements.size)
-                val digitGroups = if (moroccan) ArrayList<OcrWord>() else null
+                val digitGroups = if (currency.digits == 2) ArrayList<OcrWord>() else null
                 for (element in line.elements) {
                     val r = element.boundingBox ?: continue
                     val rect = RectF(r)
@@ -41,7 +42,8 @@ object OcrMapper {
                             val bounds = Box(symbolRect.left, symbolRect.top, symbolRect.right, symbolRect.bottom)
                             OcrWord(symbol.text, bounds, glyphHeight(heightOf(symbol.cornerPoints, transform), bounds))
                         }
-                        digitGroups += splitMoroccanDigits(element.text, symbols) ?: listOf(word)
+                        val split = splitPriceDigits(element.text, symbols, requireRaised = currency != Currency.MAD)
+                        if (split != null) digitGroups.addAll(split) else digitGroups.add(word)
                     } else digitGroups?.add(word)
                 }
                 if (words.isNotEmpty()) lines += OcrLine(digitGroups ?: words, angleOf(line, words, transform))

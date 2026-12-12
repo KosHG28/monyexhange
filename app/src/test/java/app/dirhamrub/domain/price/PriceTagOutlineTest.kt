@@ -9,6 +9,19 @@ import org.junit.Test
 
 class PriceTagOutlineTest {
     @Test
+    fun `dark electronic price tag can use the same four corner tracking as a light tag`() {
+        val corners = listOf(PricePoint(47, 42), PricePoint(112, 31), PricePoint(122, 76), PricePoint(51, 86))
+        val image = tag(corners)
+        for (i in image.bytes.indices) image.bytes[i] = image.bytes[i].toInt().inv().toByte()
+        val region = Box(20f, 20f, 145f, 112f)
+        val detector = PriceTagDetector()
+        assertNull(detector.find(image, region))
+        val outline = requireNotNull(detector.find(image, region, dark = true))
+        assertEquals(corners, outline.corners)
+        assertNotNull(outline.trackingPoints(image))
+    }
+
+    @Test
     fun `finds the four corners of a skewed label near the aim`() {
         val expected = listOf(PricePoint(47, 42), PricePoint(112, 31), PricePoint(122, 76), PricePoint(51, 86))
         val image = tag(expected)

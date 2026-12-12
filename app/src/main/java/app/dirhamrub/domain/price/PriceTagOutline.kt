@@ -45,12 +45,12 @@ internal fun priceTagOutline(corners: List<PricePoint>): PriceTagOutline? {
     return PriceTagOutline(corners)
 }
 
-/** Search for a bounded, light, four-sided label around the camera's aim. */
+/** Search for a bounded four-sided label around the camera's aim. */
 internal class PriceTagDetector {
     private var visited = BooleanArray(0)
     private var queue = IntArray(0)
 
-    fun find(image: PriceLuma, region: Box, price: Box? = null): PriceTagOutline? {
+    fun find(image: PriceLuma, region: Box, price: Box? = null, dark: Boolean = false): PriceTagOutline? {
         val left = region.left.toInt().coerceIn(0, image.width)
         val right = region.right.toInt().coerceIn(0, image.width)
         val top = region.top.toInt().coerceIn(0, image.height)
@@ -68,10 +68,14 @@ internal class PriceTagDetector {
         var best: PriceTagOutline? = null
         var bestScore = Float.POSITIVE_INFINITY
         for (threshold in LEVELS) {
+            fun paper(x: Int, y: Int): Boolean {
+                val value = image[left + x, top + y]
+                return if (dark) value <= 255 - threshold else value >= threshold
+            }
             visited.fill(false, 0, size)
             val extremes = IntArray(4)
             for (index in 0 until size) {
-                if (visited[index] || image[left + index % width, top + index / width] < threshold) continue
+                if (visited[index] || !paper(index % width, index / width)) continue
                 var head = 0
                 var tail = 0
                 queue[tail++] = index
@@ -84,7 +88,7 @@ internal class PriceTagDetector {
                         return
                     }
                     val next = y * width + x
-                    if (!visited[next] && image[left + x, top + y] >= threshold) {
+                    if (!visited[next] && paper(x, y)) {
                         queue[tail++] = next
                         visited[next] = true
                     }

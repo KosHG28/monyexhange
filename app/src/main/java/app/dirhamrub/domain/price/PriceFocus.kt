@@ -1,7 +1,7 @@
 package app.dirhamrub.domain.price
 
 /** Search around the reticle, clear of the controls and the result card. */
-internal fun moroccanFocusWindow(width: Float, height: Float, top: Float, bottom: Float, tapX: Float? = null, tapY: Float? = null): Box? {
+internal fun priceFocusWindow(width: Float, height: Float, top: Float, bottom: Float, tapX: Float? = null, tapY: Float? = null): Box? {
     val visibleBottom = height - bottom
     val visibleHeight = visibleBottom - top
     if (width <= 0f || visibleHeight <= 0f) return null
@@ -14,9 +14,9 @@ internal fun moroccanFocusWindow(width: Float, height: Float, top: Float, bottom
 }
 
 /** Extra OCR passes are throttled and stop as soon as the reticle has a readable price. */
-internal data class MoroccanFocusPass(val angle: Float = 0f, val invert: Boolean = false)
+internal data class PriceFocusPass(val angle: Float = 0f, val invert: Boolean = false)
 
-internal class MoroccanFocusRetry {
+internal class PriceFocusRetry {
     private var missing = false
     private var lastRetry = -RETRY_INTERVAL_MS
     private var attempt = 0
@@ -32,7 +32,7 @@ internal class MoroccanFocusRetry {
         if (found) attempt = 0
     }
 
-    fun nextPass(nowMs: Long): MoroccanFocusPass? {
+    fun nextPass(nowMs: Long): PriceFocusPass? {
         if (!missing || nowMs - lastRetry < RETRY_INTERVAL_MS) return null
         lastRetry = nowMs
         return passes[attempt].also { attempt = (attempt + 1) % passes.size }
@@ -41,8 +41,8 @@ internal class MoroccanFocusRetry {
     private companion object {
         const val RETRY_INTERVAL_MS = 320L
         val passes = listOf(
-            MoroccanFocusPass(), MoroccanFocusPass(invert = true),
-            MoroccanFocusPass(-35f), MoroccanFocusPass(35f), MoroccanFocusPass(-45f), MoroccanFocusPass(45f),
+            PriceFocusPass(), PriceFocusPass(invert = true),
+            PriceFocusPass(-35f), PriceFocusPass(35f), PriceFocusPass(-45f), PriceFocusPass(45f),
         )
     }
 }

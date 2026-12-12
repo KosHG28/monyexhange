@@ -85,20 +85,6 @@ internal fun combineSplitPriceReads(whole: String?, cents: String?): String? {
 private data class NumericWord(val word: OcrWord, val text: String, val angle: Float)
 private data class MarkerColumn(val marker: OcrWord, val angle: Float, val source: OcrWord, val cents: NumericWord? = null)
 
-/** A single ML Kit element can contain both the large and small printed digits. */
-internal fun splitMoroccanDigits(text: String, symbols: List<OcrWord>): List<OcrWord>? {
-    if (symbols.size !in 3..6 || symbols.joinToString("") { it.text } != text ||
-        symbols.any { it.text.length != 1 || !it.text[0].isDigit() }) return null
-    val whole = symbols.dropLast(2)
-    val cents = symbols.takeLast(2)
-    val height = whole.minOf { it.height }
-    if (height <= 0f || cents.any { it.height !in 0.2f * height..0.67f * height } ||
-        cents.first().box.centerX <= whole.last().box.centerX) return null
-    fun join(parts: List<OcrWord>) = OcrWord(parts.joinToString("") { it.text },
-        parts.map { it.box }.reduce(Box::union), parts.maxOf { it.height })
-    return listOf(join(whole), join(cents))
-}
-
 private fun markerColumn(word: OcrWord, angle: Float): MarkerColumn? {
     val text = word.text.normalizeOcrNumbers().trim()
     if (dhMarker.matches(text)) return MarkerColumn(word, angle, word)

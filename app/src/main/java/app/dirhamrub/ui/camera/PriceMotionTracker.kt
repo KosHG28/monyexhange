@@ -3,6 +3,7 @@ package app.dirhamrub.ui.camera
 import android.graphics.Matrix
 import android.graphics.RectF
 import androidx.camera.core.ImageProxy
+import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.LIVE_CONFIRMED_PRICE_HOLD_MS
 import app.dirhamrub.domain.price.PriceFeature
@@ -22,7 +23,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     private class Frame(
         val timestamp: Long, val image: PriceLuma, val fromView: Matrix, val toView: Matrix,
     ) {
-        var outline: PriceTagOutline? = null
+        val outlines = mutableListOf<PriceTagOutline>()
     }
 
     private class Anchor(
@@ -40,12 +41,14 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     private val frames = ArrayDeque<Frame>()
     private val anchors = mutableMapOf<Long, Anchor>()
     private val lost = mutableSetOf<Long>()
+    private val unanchored = mutableMapOf<Long, Long>()
     private val tagDetector = PriceTagDetector()
     private var lastOutlineProbe = -OUTLINE_PROBE_NS
     private var row = ByteArray(0)
 
     fun reset() {
         anchors.clear()
+        unanchored.clear()
         lost.clear()
         frames.clear()
         lastOutlineProbe = -OUTLINE_PROBE_NS
@@ -54,12 +57,12 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     fun hasFreshPose(id: Long): Boolean =
         anchors[id]?.let { it.lastGoodAt == frames.lastOrNull()?.timestamp } == true
 
-    fun findTagInView(region: Box): FloatArray? {
+    fun findTagInView(region: Box, dark: Boolean): FloatArray? {
         val frame = frames.lastOrNull() ?: return null
         val area = RectF(region.left, region.top, region.right, region.bottom)
         frame.fromView.mapRect(area)
-        val tag = tagDetector.find(frame.image, Box(area.left, area.top, area.right, area.bottom)) ?: return null
-        frame.outline = tag
+        val tag = tagDetector.find(frame.image, Box(area.left, area.top, area.right, area.bottom), dark = dark) ?: return null
+        frame.outlines += tag
         return tag.coordinates().also { frame.toView.mapPoints(it) }
     }
 
@@ -94,6 +97,12 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             for (x in 0 until width) buffer.bytes[start + x] = row[x * step * plane.pixelStride]
         }
         val current = Frame(image.imageInfo.timestamp, buffer, fromView, toView)
+        // A featureless label may use its raw OCR coordinates for a short time only.
+        unanchored.entries.removeAll { (id, timestamp) ->
+            val expired = current.timestamp - timestamp !in 0L..MOTION_GRACE_NS
+            if (expired) lost += id
+            expired
+        }
         anchors.entries.removeAll { (id, anchor) ->
             val lastGood = if (previous?.timestamp == anchor.lastGoodAt) previous
                 else frames.lastOrNull { it.timestamp == anchor.lastGoodAt }
@@ -103,21 +112,24 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             if (expired) lost += id
             expired
         }
-        current.outline = anchors.values.firstNotNullOfOrNull {
-            if (it.usesOutline && it.lastGoodAt == current.timestamp) priceTagOutline(it.features.map(PriceFeature::position)) else null
+        for (anchor in anchors.values) {
+            if (anchor.usesOutline && anchor.lastGoodAt == current.timestamp) {
+                priceTagOutline(anchor.features.map(PriceFeature::position))?.let { current.outlines.add(it) }
+            }
         }
         frames += current
         return poses()
     }
 
-    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long, findOutline: Boolean): Map<Long, Matrix?> {
+    fun sync(labels: List<PriceLabel>, fresh: Set<Long>, timestamp: Long): Map<Long, Matrix?> {
         val visible = labels.filter { !it.unsure && it.homeAmount != null }.associateBy { it.id }
         anchors.keys.retainAll(visible.keys)
+        unanchored.keys.retainAll(visible.keys)
         lost.retainAll(visible.keys)
         val sample = frames.indexOfFirst { it.timestamp == timestamp }
         val freshGeometry = frames.lastOrNull()?.let { it.timestamp - timestamp in 0..MOTION_GRACE_NS } != false
-        for (id in fresh) {
-            val label = visible[id] ?: continue
+        for ((id, label) in visible) {
+            if (id !in fresh) continue
             if (sample < 0) {
                 fallBackToOcr(label, timestamp, freshGeometry)
                 continue
@@ -125,8 +137,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             val origin = frames[sample]
             val bounds = RectF(label.frame).also { origin.fromView.mapRect(it) }
             val price = Box(bounds.left, bounds.top, bounds.right, bounds.bottom)
-            val outline = origin.outline?.takeIf { it.coversPrice(price) }
-                ?: if (findOutline && label.focused) findPriceOutline(origin, price) else null
+            val outline = origin.outlines.firstOrNull { it.coversPrice(price) } ?: findPriceOutline(origin, price, label)
             val outsideText = outline?.trackingPoints(origin.image)
             val features = outsideText ?: priceFeatures(origin.image, price)
             if (features.size < 2) {
@@ -142,6 +153,7 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             }
             if ((frames.lastOrNull()?.timestamp ?: timestamp) - lastGood.timestamp <= MOTION_GRACE_NS) {
                 anchors[id] = anchor
+                unanchored.remove(id)
                 lost.remove(id)
             } else {
                 fallBackToOcr(label, timestamp, freshGeometry, failedReplay = true)
@@ -150,13 +162,14 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         return poses()
     }
 
-    private fun findPriceOutline(frame: Frame, price: Box): PriceTagOutline? {
+    private fun findPriceOutline(frame: Frame, price: Box, label: PriceLabel): PriceTagOutline? {
         if (frame.timestamp - lastOutlineProbe < OUTLINE_PROBE_NS) return null
         lastOutlineProbe = frame.timestamp
         val x = maxOf(price.width, price.height) * 1.15f
         val y = maxOf(price.height * 2.4f, price.width * 0.45f)
         val region = Box(price.left - x, price.top - y, price.right + x, price.bottom + y)
-        return tagDetector.find(frame.image, region, price)?.also { frame.outline = it }
+        val dark = label.embedded && ColorUtils.calculateLuminance(label.paper) < ColorUtils.calculateLuminance(label.ink)
+        return tagDetector.find(frame.image, region, price, dark)?.also { frame.outlines.add(it) }
     }
 
     private fun fallBackToOcr(label: PriceLabel, timestamp: Long, freshGeometry: Boolean, failedReplay: Boolean = false) {
@@ -174,10 +187,12 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
                 return
             }
         }
-        val hadAnchor = anchors.remove(id) != null
-        if (freshGeometry) {
+        anchors.remove(id)
+        if (freshGeometry && !failedReplay) {
+            unanchored[id] = timestamp
             lost.remove(id)
-        } else if (hadAnchor || failedReplay) {
+        } else {
+            unanchored.remove(id)
             lost.add(id)
         }
     }

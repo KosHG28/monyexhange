@@ -15,12 +15,14 @@ import app.dirhamrub.domain.price.LIVE_CONFIRMED_PRICE_HOLD_MS
 import app.dirhamrub.domain.price.OcrBlock
 import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceCurrency
+import app.dirhamrub.domain.price.PriceFocusPass
 import app.dirhamrub.domain.price.PriceParser
+import app.dirhamrub.domain.price.PriceScanSchedule
 import app.dirhamrub.domain.price.PriceTracker
 import app.dirhamrub.domain.price.TrackedPrice
 import app.dirhamrub.domain.price.orientedWidth
 import app.dirhamrub.domain.price.livePriceBlocks
-import app.dirhamrub.domain.price.moroccanFocusWindow
+import app.dirhamrub.domain.price.priceFocusWindow
 import app.dirhamrub.domain.price.photoPrices
 import app.dirhamrub.domain.wallet.Currency
 import com.google.mlkit.vision.text.Text
@@ -184,7 +186,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
 
     fun onPhoto(text: Text, width: Int, height: Int, at: Long, generation: Long) {
-        val results = photoPrices(OcrMapper.map(text, moroccan = spend == Currency.MAD), spend, Box(0f, 0f, width.toFloat(), height.toFloat()))
+        val results = photoPrices(OcrMapper.map(text, currency = spend), spend, Box(0f, 0f, width.toFloat(), height.toFloat()))
         synchronized(this) {
             if (!paused || photoGeneration != generation) return
             lastNowMs = at
@@ -204,37 +206,44 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     internal fun tracksMotion(): Boolean = homePerUnit != null
 
-    fun readsMoroccanTags(): Boolean = spend == Currency.MAD
-
     internal fun spendCurrency(): Currency = spend
 
-    internal fun paddleSearchRegion(): Box? {
-        if (readsMoroccanTags()) return moroccanFocusRegion()
+    internal fun visibleRegion(): Box? {
         val bottom = viewHeight - bottomInset
         return if (viewWidth > 0f && bottom > topInset) Box(0f, topInset, viewWidth, bottom) else null
     }
 
     private fun activeTagAim(): TagAim? = tagAim?.takeIf { SystemClock.uptimeMillis() - it.atMs <= 2_500L }
 
-    fun moroccanFocusRegion(): Box? {
+    fun priceFocusRegion(): Box? {
         val aim = activeTagAim()
-        return moroccanFocusWindow(viewWidth, viewHeight, topInset, bottomInset, aim?.x, aim?.y)
+        return priceFocusWindow(viewWidth, viewHeight, topInset, bottomInset, aim?.x, aim?.y)
     }
 
     fun tagAimRevision(): Long = tagAim?.atMs ?: 0L
 
     fun aimAtTag(x: Float, y: Float) = synchronized(this) {
-        if (paused || !readsMoroccanTags() || x !in 0f..viewWidth || y !in topInset..(viewHeight - bottomInset)) return@synchronized
+        if (paused || x !in 0f..viewWidth || y !in topInset..(viewHeight - bottomInset)) return@synchronized
         tagAim = TagAim(x, y, SystemClock.uptimeMillis())
-        tracker.clear()
-        lastTracked = emptyList()
+        focusId = NO_FOCUS
         publish()
     }
 
-    fun singlePriceRegion(): RectF? {
+    internal data class Verification(val id: Long, val area: RectF, val pass: PriceFocusPass)
+
+    internal fun verification(schedule: PriceScanSchedule, nowMs: Long, fresh: (Long) -> Boolean): Verification? = synchronized(this) {
         val frame = _frames.value
-        val label = frame.labels.singleOrNull { !it.unsure && frame.isVisible(it) } ?: return null
-        return frame.bounds(label, original = true).apply { inset(-width() * 0.75f, -height() * 1.55f) }
+        val ids = frame.labels.filter { !it.isOld && !it.unsure && frame.isVisible(it) && fresh(it.id) }.map { it.id }
+        val id = schedule.verification(nowMs, ids, tracker::needsVerification) ?: return@synchronized null
+        val label = frame.labels.first { it.id == id }
+        val area = RectF(label.frame)
+        frame.poses[id]?.mapRect(area)
+        val margin = area.height() * 0.85f
+        area.inset(-maxOf(margin, area.width() * 0.25f), -margin)
+        val invert = colors[id]?.let {
+            ColorUtils.calculateLuminance(mix(it.paperStart, it.paperEnd)) < ColorUtils.calculateLuminance(it.ink)
+        } == true
+        Verification(id, area, PriceFocusPass(-label.angle, invert))
     }
 
     fun trackedBoxes(): Map<Long, Box> = buildMap {
@@ -250,8 +259,12 @@ class PricePipeline(private val metrics: LabelMetrics) {
         synchronized(this) {
             if (paused || generation != photoGeneration || !tracksMotion()) return
             val expired = tracker.expireVisible(SystemClock.uptimeMillis())
-            if (expired.isNotEmpty()) {
-                lastTracked = lastTracked.filterNot { it.id in expired }
+            // Null means the optical tracker has exhausted its grace period. A later
+            // reading in the same part of the screen may belong to a different shelf.
+            val lost = if (poses.containsValue(null)) poses.filterValues { it == null }.keys else emptySet()
+            if (lost.isNotEmpty()) tracker.forget(lost)
+            if (expired.isNotEmpty() || lastTracked.any { it.id in lost }) {
+                lastTracked = lastTracked.filterNot { it.id in expired || it.id in lost }
                 publish()
             }
             val frame = _frames.value
@@ -273,18 +286,21 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val height = viewHeight
         val bounds = if (width > 0f && height > 0f) Box(0f, 0f, width, height) else null
         val prices = activeParser.parse(livePriceBlocks(blocks, spend), bounds)
-        if (spend != Currency.MAD) return Detection(activeParser, prices)
-        val focus = moroccanFocusRegion()
-        return Detection(activeParser, prices.filter { it.confident && focus?.contains(it.box.centerX, it.box.centerY) == true })
+        val viewport = visibleRegion()
+        return Detection(activeParser, prices.filter {
+            (spend != Currency.MAD || it.confident) && viewport?.contains(it.box.centerX, it.box.centerY) != false
+        })
     }
 
     internal fun onPrices(
         result: Detection, nowMs: Long, generation: Long, trackedBoxes: Map<Long, Box>, aimRevision: Long,
+        verificationId: Long? = null,
         motion: (List<PriceLabel>, Set<Long>) -> Map<Long, Matrix?>,
     ) {
         synchronized(this) {
             if (paused || generation != photoGeneration || result.parser !== parser || aimRevision != tagAimRevision()) return
-            lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksMotion(), trackedBoxes = trackedBoxes)
+            lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksMotion(),
+                trackedBoxes = trackedBoxes, verificationId = verificationId)
             lastNowMs = nowMs
             publish(motion)
         }
@@ -315,10 +331,15 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
         // Фокус — уверенная цена ближе всех к точке наведения.
         // Прежний фокус держим, пока он не заметно дальше нового: метка не прыгает от дрожания рук.
-        val aim = if (spend == Currency.MAD) activeTagAim() else null
+        val aim = activeTagAim()
         val cx = aim?.x ?: viewWidth / 2f
         val cy = aim?.y ?: (topInset + viewHeight - bottomInset) / 2f
-        fun distance(t: TrackedPrice) = hypot(t.box.centerX - cx, t.box.centerY - cy)
+        // Close-ups only update one price. The other boxes still belong to earlier OCR frames.
+        val predicted = if (paused || lastTracked.all { it.observed }) emptyMap() else trackedBoxes()
+        fun distance(t: TrackedPrice): Float {
+            val box = if (t.observed) t.box else predicted[t.id] ?: t.box
+            return hypot(box.centerX - cx, box.centerY - cy)
+        }
         val current = lastTracked.filter { !it.isOld }
         val focusable = current.filter { it.confident }.ifEmpty { current }
         val nearest = focusable.minByOrNull(::distance)
@@ -328,8 +349,9 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
         // Препятствия: рамки всех найденных цен (плашка не закрывает чужую цену) и уже поставленные плашки.
         val boxes = lastTracked.associate { it.id to RectF(it.box.left, it.box.top, it.box.right, it.box.bottom) }
-        val placed = ArrayList<RectF>(MAX_LABELS)
-        val labels = ArrayList<PriceLabel>(MAX_LABELS)
+        val limit = if (embedded && !paused) MAX_EMBEDDED else MAX_LABELS
+        val placed = ArrayList<RectF>(limit)
+        val labels = ArrayList<PriceLabel>(limit)
 
         // Фокус первым, потом уверенные цены по скорингу, потом догадки и старые цены.
         val order = lastTracked.sortedWith(
@@ -339,7 +361,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 .thenByDescending { it.score },
         )
         for (t in order) {
-            if (labels.size >= MAX_LABELS) break
+            if (labels.size >= limit) break
             val focused = t.id == focusId
             val needsCurrency = snapshotCurrencies.containsKey(t.id) && snapshotCurrencies[t.id] == null
             val printed = snapshotCurrencies[t.id] ?: spend
@@ -434,7 +456,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
     }
 
     private fun frameInViewport(frame: LabelFrame, poses: Map<Long, Matrix?>): LabelFrame {
-        val focus = if (!paused && readsMoroccanTags()) moroccanFocusRegion() else null
+        val focus = if (!paused) visibleRegion() else null
         if (poses.isEmpty() && focus == null || viewWidth <= 0f || viewHeight <= 0f) return frame.copy(poses = poses)
         val visible = poses.toMutableMap()
         val outside = if (focus != null) HashSet<Long>() else null
@@ -465,7 +487,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     /**
      * Сумма, вписанная в ценник: подложка цвета бумаги закрывает цену вместе с валютой, сумма — цветом цифр,
-     * той же высоты и от того же левого края; если она длиннее старой цены, подложка растёт вправо.
+     * по центру исходной строки. Длинный итог уменьшается в пределах исходной области печати.
      */
     private fun embeddedLabel(
         t: TrackedPrice,
@@ -493,16 +515,16 @@ class PricePipeline(private val metrics: LabelMetrics) {
             ext = Box(px - w / 2f, py - h / 2f, px + w / 2f, py + h / 2f)
         }
         val c = readableColors(colors[t.id])
-        val digitHeight = h * DIGIT_SHARE
-        embedPaint.textSize = digitHeight / DIGIT_TO_SIZE
+        if (ext.width <= 0f || h <= 0f) return null
+        embedPaint.textSize = h * DIGIT_SHARE / DIGIT_TO_SIZE
+        val measured = embedPaint.measureText(text)
+        if (measured > ext.width) embedPaint.textSize *= ext.width / measured
+        val digitHeight = embedPaint.textSize * DIGIT_TO_SIZE
         val textW = embedPaint.measureText(text)
-        val padX = h * 0.2f
-        val padY = h * 0.14f
-        val left = ext.left - padX
-        val right = maxOf(ext.right + padX, left + textW + 2 * padX)
-        val patch = RectF(left, ext.top - padY, right, ext.bottom + padY)
-        val feather = RectF(patch.left - padY, patch.top - padY, patch.right + padY, patch.bottom + padY)
-        val textX = left + padX
+        val pad = minOf(h * 0.09f, ext.width * 0.06f)
+        val patch = RectF(ext.left - pad, ext.top - pad, ext.right + pad, ext.bottom + pad)
+        val feather = RectF(patch).apply { inset(-pad * 0.65f, -pad * 0.65f) }
+        val textX = px - textW / 2f
         val paperStart = c.paperStart
         val paperEnd = c.paperEnd
         // Заметно разная бумага у краёв — подложка переходом (создаётся здесь, не в draw).
@@ -511,12 +533,10 @@ class PricePipeline(private val metrics: LabelMetrics) {
         } else {
             null
         }
-        // Центр цифр в системе строки: у ровной — как есть, у наклонной — повёрнут обратно вокруг центра.
-        val (_, by) = if (angle == 0f) t.box.centerX to t.box.centerY else rotate(t.box.centerX, t.box.centerY, px, py, -angle)
-        val baseline = by + digitHeight / 2f
-        val thick = maxOf(2f, h * 0.06f)
+        val baseline = py + digitHeight / 2f
+        val thick = maxOf(1f, digitHeight * 0.07f)
         // Старая цена — зачёркнута по середине цифр, новая — подчёркнута.
-        val markY = if (t.isOld) baseline - digitHeight / 2f - thick / 2f else baseline + h * 0.14f
+        val markY = if (t.isOld) py - thick / 2f else baseline + digitHeight * 0.13f
         return PriceLabel(
             id = t.id, value = t.value, isOld = t.isOld, unsure = false, focused = focused,
             alpha = alpha,
@@ -565,16 +585,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
         return TagColors(middle, middle, ink)
     }
 
-    /** Точка ([x], [y]), повёрнутая на [deg] градусов вокруг ([cx], [cy]). */
-    private fun rotate(x: Float, y: Float, cx: Float, cy: Float, deg: Float): Pair<Float, Float> {
-        val r = Math.toRadians(deg.toDouble())
-        val cos = kotlin.math.cos(r).toFloat()
-        val sin = kotlin.math.sin(r).toFloat()
-        val dx = x - cx
-        val dy = y - cy
-        return (cx + dx * cos - dy * sin) to (cy + dx * sin + dy * cos)
-    }
-
     /** Смешивание цветов: новое значение с весом [COLOR_SMOOTHING]. */
     private fun blend(old: Int, new: Int): Int {
         fun ch(shift: Int): Int {
@@ -621,6 +631,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
     private companion object {
         /** Меток на экране — не больше: фокус и несколько соседей. */
         const val MAX_LABELS = 4
+        const val MAX_EMBEDDED = 6
         /** Прежний фокус держится, пока он не дальше нового от центра больше чем в 1,4 раза. */
         const val FOCUS_STICKY = 1.4f
         const val NO_FOCUS = -1L

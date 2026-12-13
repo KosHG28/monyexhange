@@ -75,6 +75,24 @@ class PriceParserTest {
     }
 
     @Test
+    fun `a clothing size article and barcode do not compete with the 199 DHS sticker`() {
+        val lines = listOf(
+            line("TALLA", "/", "SIZE", "/", "TAILLE", x = 270f, y = 470f, h = 14f),
+            line("M", "M", "40", "M", "M", "M", x = 236f, y = 515f, h = 28f),
+            line("ART.:", "6887/303/428", x = 270f, y = 650f, h = 16f),
+            line("06887303428038", x = 285f, y = 731f, h = 15f),
+            line("199.00", "DHS", x = 225f, y = 840f, h = 32f).copy(angle = 5f),
+            line("0688730342805", x = 225f, y = 888f, h = 13f),
+        )
+        for (blocks in listOf(listOf(OcrBlock(lines)), lines.map { OcrBlock(listOf(it)) })) {
+            val result = parser.parse(blocks, Box(0f, 0f, 720f, 1280f)).single()
+            assertEquals(BigDecimal("199.00"), result.value)
+            assertEquals(5f, result.angle, 0f)
+            assertTrue(result.extent.width > result.box.width)
+        }
+    }
+
+    @Test
     fun `простые форматы с валютой до и после`() {
         assertEquals(listOf("1299.00"), values(line("AED", "1,299.00")))
         assertEquals(listOf("49.95"), values(line("49.95", "AED")))

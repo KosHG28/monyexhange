@@ -307,9 +307,11 @@ internal class LivePriceAnalyzer(
         detection: PricePipeline.Detection, timestamp: Long, trackedBoxes: Map<Long, Box>, revision: Long,
         verificationId: Long? = null,
     ) {
-        pipeline.onPrices(detection, SystemClock.uptimeMillis(), generation, trackedBoxes, revision, verificationId) { labels, fresh ->
+        val boxes = if (verificationId == null) motion.withPending(trackedBoxes, detection.prices, timestamp) else trackedBoxes
+        val pending = pipeline.onPrices(detection, SystemClock.uptimeMillis(), generation, boxes, revision, verificationId) { labels, fresh ->
             motion.sync(labels, fresh, timestamp)
         }
+        if (pending != null) motion.rememberPending(pending, timestamp)
     }
 
     private fun boundedRegion(image: ImageProxy, viewToImage: Matrix, area: RectF): Rect? {

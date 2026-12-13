@@ -5,6 +5,8 @@ import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.MAX_FRAME_GAP_NS
+import app.dirhamrub.domain.price.MOTION_GRACE_NS
 import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceFeature
 import app.dirhamrub.domain.price.PriceLuma
@@ -96,8 +98,11 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         var good = frames[start]
         for (i in start + 1..end) {
             val current = frames[i]
-            if (current.timestamp - good.timestamp > MOTION_GRACE_NS) break
-            if (motion.advance(good.image, current.image, current.timestamp)) good = current
+            when (motion.trackFrame(good.image, current.image, current.timestamp)) {
+                PriceMotion.State.TRACKED -> good = current
+                PriceMotion.State.HELD -> Unit
+                PriceMotion.State.LOST -> break
+            }
         }
         return good
     }
@@ -151,10 +156,8 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
             val motion = anchor.motion
             val lastGood = if (previous?.timestamp == motion.lastGoodAt) previous
                 else frames.lastOrNull { it.timestamp == motion.lastGoodAt }
-            val withinGrace = current.timestamp - motion.lastGoodAt <= MOTION_GRACE_NS
-            val tracked = lastGood != null && (lastGood === previous || withinGrace) &&
-                motion.advance(lastGood.image, current.image, current.timestamp)
-            val expired = !tracked && (lastGood == null || !withinGrace)
+            val expired = lastGood == null ||
+                motion.trackFrame(lastGood.image, current.image, current.timestamp) == PriceMotion.State.LOST
             if (expired) lost += id
             expired
         }
@@ -297,8 +300,6 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
 
     private companion object {
         const val TRACK_WIDTH = 480
-        const val MAX_FRAME_GAP_NS = 460_000_000L
-        const val MOTION_GRACE_NS = 260_000_000L
         const val OUTLINE_PROBE_NS = 320_000_000L
     }
 }

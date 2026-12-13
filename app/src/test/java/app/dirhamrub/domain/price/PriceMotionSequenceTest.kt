@@ -91,6 +91,30 @@ class PriceMotionSequenceTest {
     }
 
     @Test
+    fun `the first frame over the hold limit can recover the row but cannot extend a stale pose`() {
+        val first = frame(PricePose(cx, cy))
+        val blank = PriceLuma(width, height, ByteArray(width * height) { 200.toByte() })
+        val returned = frame(PricePose(cx + 6, cy - 3))
+        for (fps in listOf(30, 60)) {
+            val moving = PriceMotion(0, first, bounds, digits)
+            val gone = PriceMotion(0, first, bounds, digits)
+            var now = 0L
+            while (true) {
+                now += 1_000_000_000L / fps
+                if (now > MOTION_GRACE_NS) break
+                assertEquals(PriceMotion.State.HELD, moving.trackFrame(first, blank, now))
+                assertEquals(PriceMotion.State.HELD, gone.trackFrame(first, blank, now))
+            }
+            assertEquals(PriceMotion.State.TRACKED, moving.trackFrame(first, returned, now))
+            assertEquals(now, moving.lastMatchAt)
+            assertEquals(PriceMotion.State.LOST, gone.trackFrame(first, blank, now))
+            assertEquals(PriceMotion.State.LOST, gone.trackFrame(first, returned, now + 34_000_000L))
+        }
+        val interrupted = PriceMotion(0, first, bounds, digits)
+        assertEquals(PriceMotion.State.LOST, interrupted.trackFrame(first, returned, 500_000_000L))
+    }
+
+    @Test
     fun `a different row cannot inherit a moving prediction on a blank shelf`() {
         val first = frame(PricePose(cx, cy))
         val motion = PriceMotion(0, first, bounds, digits)

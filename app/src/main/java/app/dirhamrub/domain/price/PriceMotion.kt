@@ -32,6 +32,9 @@ internal data class PriceFeature(val origin: PricePoint, val position: PricePoin
 /** A similarity transform around the price center. A few noisy points must not warp the label. */
 internal data class PricePose(val x: Float, val y: Float, val a: Float = 1f, val b: Float = 0f)
 
+internal const val MOTION_GRACE_NS = 260_000_000L
+internal const val MAX_FRAME_GAP_NS = 460_000_000L
+
 /** Сопровождение одной строки от кадра OCR. Кадры хранятся только в общем буфере анализатора. */
 internal class PriceMotion(
     timestamp: Long, image: PriceLuma, bounds: Box, digits: Box, outline: List<PriceFeature>? = null,
@@ -68,9 +71,21 @@ internal class PriceMotion(
         )
     }
 
+    enum class State { TRACKED, HELD, LOST }
+
+    /** При 30 кадрах/с после 233 мс пропусков следующий кадр приходит на 267-й мс.
+     * Сначала проверяем его. Без измерения прежняя позиция после 260 мс уже недействительна. */
+    fun trackFrame(previous: PriceLuma, current: PriceLuma, nowNs: Long): State {
+        val age = nowNs - lastGoodAt
+        if (age > MAX_FRAME_GAP_NS || lastAttemptAt - lastGoodAt > MOTION_GRACE_NS) return State.LOST
+        if (advance(previous, current, nowNs)) return State.TRACKED
+        return if (age <= MOTION_GRACE_NS) State.HELD else State.LOST
+    }
+
     fun advance(previous: PriceLuma, current: PriceLuma, nowNs: Long): Boolean {
         // A covered price needs no wide search on every high-refresh camera frame.
-        if (lastAttemptAt > lastGoodAt && nowNs - lastAttemptAt < 32_000_000L) return false
+        if (lastAttemptAt > lastGoodAt && nowNs - lastAttemptAt < 32_000_000L &&
+            nowNs - lastGoodAt <= MOTION_GRACE_NS) return false
         lastAttemptAt = nowNs
         val gapMs = (nowNs - lastGoodAt) / 1_000_000L
         val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()

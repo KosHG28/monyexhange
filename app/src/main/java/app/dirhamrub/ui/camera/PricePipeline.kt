@@ -238,13 +238,20 @@ class PricePipeline(private val metrics: LabelMetrics) {
             ?: return@synchronized null
         val label = frame.labels.first { it.id == id }
         val area = RectF(label.frame)
-        frame.poses[id]?.mapRect(area)
+        val pose = frame.poses[id]
+        pose?.mapRect(area)
+        val angle = if (pose == null) label.angle else {
+            val radians = Math.toRadians(label.angle.toDouble())
+            val axis = floatArrayOf(kotlin.math.cos(radians).toFloat(), kotlin.math.sin(radians).toFloat())
+            pose.mapVectors(axis)
+            Math.toDegrees(atan2(axis[1], axis[0]).toDouble()).toFloat()
+        }
         val margin = area.height() * 0.85f
         area.inset(-maxOf(margin, area.width() * 0.25f), -margin)
         val invert = colors[id]?.let {
             ColorUtils.calculateLuminance(mix(it.paperStart, it.paperEnd)) < ColorUtils.calculateLuminance(it.ink)
         } == true
-        Verification(id, area, PriceFocusPass(-label.angle, invert))
+        Verification(id, area, PriceFocusPass(-angle, invert))
     }
 
     fun trackedBoxes(): Map<Long, Box> = buildMap {
@@ -306,13 +313,14 @@ class PricePipeline(private val metrics: LabelMetrics) {
         result: Detection, nowMs: Long, generation: Long, trackedBoxes: Map<Long, Box>, aimRevision: Long,
         verificationId: Long? = null,
         motion: (List<PriceLabel>, Set<Long>) -> Map<Long, Matrix?>,
-    ) {
+    ): List<PriceTracker.Pending>? {
         synchronized(this) {
-            if (paused || generation != photoGeneration || result.parser !== parser || aimRevision != tagAimRevision()) return
+            if (paused || generation != photoGeneration || result.parser !== parser || aimRevision != tagAimRevision()) return null
             lastTracked = tracker.update(result.prices, nowMs, alignToPrint = tracksMotion(),
                 trackedBoxes = trackedBoxes, verificationId = verificationId)
             lastNowMs = nowMs
             publish(motion)
+            return if (verificationId == null && tracksMotion()) tracker.pending() else null
         }
     }
 

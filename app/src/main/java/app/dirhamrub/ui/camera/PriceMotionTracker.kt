@@ -5,11 +5,15 @@ import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import androidx.core.graphics.ColorUtils
 import app.dirhamrub.domain.price.Box
+import app.dirhamrub.domain.price.PriceCandidate
 import app.dirhamrub.domain.price.PriceFeature
 import app.dirhamrub.domain.price.PriceLuma
+import app.dirhamrub.domain.price.PriceLumaSampler
 import app.dirhamrub.domain.price.PriceMotion
+import app.dirhamrub.domain.price.PricePose
 import app.dirhamrub.domain.price.PriceTagDetector
 import app.dirhamrub.domain.price.PriceTagOutline
+import app.dirhamrub.domain.price.PriceTracker
 import app.dirhamrub.domain.price.coversPrice
 import app.dirhamrub.domain.price.priceTagOutline
 import java.math.BigDecimal
@@ -36,10 +40,13 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
     private val lost = mutableSetOf<Long>()
     private val unanchored = mutableMapOf<Long, Long>()
     private val tagDetector = PriceTagDetector()
+    private var pending = emptyList<PriceTracker.Pending>()
+    private var pendingAt = 0L
     private var lastOutlineProbe = -OUTLINE_PROBE_NS
-    private var row = ByteArray(0)
+    private val sampler = PriceLumaSampler()
 
     fun reset() {
+        pending = emptyList()
         anchors.clear()
         unanchored.clear()
         lost.clear()
@@ -49,6 +56,51 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
 
     fun hasFreshPose(id: Long): Boolean =
         anchors[id]?.let { it.motion.lastGoodAt == frames.lastOrNull()?.timestamp } == true
+
+    fun rememberPending(prices: List<PriceTracker.Pending>, timestamp: Long) {
+        pending = prices
+        pendingAt = timestamp
+    }
+
+    /** Map the first read to the second *capture*, not to the later OCR completion time.
+     * Only replay candidates which have an actual second read of the same amount. */
+    fun withPending(boxes: Map<Long, Box>, prices: List<PriceCandidate>, timestamp: Long): Map<Long, Box> {
+        if (pending.isEmpty() || prices.isEmpty()) return boxes
+        val start = frames.indexOfFirst { it.timestamp == pendingAt }
+        val end = frames.indexOfFirst { it.timestamp == timestamp }
+        if (start < 0 || end <= start) return boxes
+        val origin = frames[start]
+        val projected = boxes.toMutableMap()
+        for (price in pending) {
+            if (prices.none { it.confident && !it.isOld && it.value.compareTo(price.value) == 0 }) continue
+            val bounds = price.extent.transformed(origin.fromView)
+            val motion = PriceMotion(pendingAt, origin.image, bounds, price.box.transformed(origin.fromView))
+            if (!motion.canFollow || replay(motion, start, end) !== frames[end]) continue
+            if (motion.lastMatchAt != timestamp) continue
+            val transform = Matrix(origin.fromView).apply {
+                postConcat(motion.pose.transform(bounds.centerX, bounds.centerY))
+                postConcat(frames[end].toView)
+            }
+            projected[price.id] = price.box.transformed(transform)
+        }
+        return projected
+    }
+
+    private fun Box.transformed(transform: Matrix): Box {
+        val r = RectF(left, top, right, bottom)
+        transform.mapRect(r)
+        return Box(r.left, r.top, r.right, r.bottom)
+    }
+
+    private fun replay(motion: PriceMotion, start: Int, end: Int): Frame {
+        var good = frames[start]
+        for (i in start + 1..end) {
+            val current = frames[i]
+            if (current.timestamp - good.timestamp > MOTION_GRACE_NS) break
+            if (motion.advance(good.image, current.image, current.timestamp)) good = current
+        }
+        return good
+    }
 
     fun findTagInView(region: Box, dark: Boolean): FloatArray? {
         val frame = frames.lastOrNull() ?: return null
@@ -80,21 +132,14 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         val fromView = Matrix()
         check(toView.invert(fromView))
         toView.setScale(step.toFloat(), step.toFloat())
+        val center = sampler.centerOffset(step)
+        toView.postTranslate(center, center)
         toView.postConcat(fromView)
         toView.postConcat(sensorToView)
         check(toView.invert(fromView))
         val buffer = if (frames.size == bufferedFrames) frames.removeFirst().image else PriceLuma(width, height)
         val plane = image.planes[0]
-        if (row.size < plane.rowStride) row = ByteArray(plane.rowStride)
-        val source = plane.buffer.duplicate()
-        val position = source.position()
-        val length = (width - 1) * step * plane.pixelStride + 1
-        for (y in 0 until height) {
-            source.position(position + y * step * plane.rowStride)
-            source.get(row, 0, length)
-            val start = y * width
-            for (x in 0 until width) buffer.bytes[start + x] = row[x * step * plane.pixelStride]
-        }
+        sampler.sample(plane.buffer, plane.rowStride, plane.pixelStride, step, buffer)
         val current = Frame(image.imageInfo.timestamp, buffer, fromView, toView)
         // A featureless label may use its raw OCR coordinates for a short time only.
         unanchored.entries.removeAll { (id, timestamp) ->
@@ -150,13 +195,13 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
                 continue
             }
             val anchor = Anchor(label.value, motion, origin.fromView, bounds, RectF(label.frame))
-            var lastGood = origin
-            for (index in sample + 1 until frames.size) {
-                val current = frames[index]
-                if (current.timestamp - lastGood.timestamp > MOTION_GRACE_NS) break
-                if (anchor.motion.advance(lastGood.image, current.image, current.timestamp)) lastGood = current
-            }
-            if ((frames.lastOrNull()?.timestamp ?: timestamp) - lastGood.timestamp <= MOTION_GRACE_NS) {
+            val lastGood = replay(motion, sample, frames.lastIndex)
+            val latest = frames.last().timestamp
+            val existing = anchors[id]
+            // A delayed survey should not rewind a label that is still locked to the current frame.
+            val behind = lastGood.timestamp < latest && existing?.motion?.lastMatchAt == latest &&
+                existing.value.compareTo(label.value) == 0
+            if (!behind && latest - lastGood.timestamp <= MOTION_GRACE_NS) {
                 anchors[id] = anchor
                 unanchored.remove(id)
                 lost.remove(id)
@@ -212,13 +257,13 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         }
     }
 
-    private fun warp(anchor: Anchor, latest: Frame): Matrix {
-        val (x, y, a, b) = anchor.motion.pose
-        val cx = anchor.bounds.centerX()
-        val cy = anchor.bounds.centerY()
-        val similarity = Matrix().apply {
+    private fun PricePose.transform(cx: Float, cy: Float): Matrix =
+        Matrix().apply {
             setValues(floatArrayOf(a, -b, x - a * cx + b * cy, b, a, y - b * cx - a * cy, 0f, 0f, 1f))
         }
+
+    private fun warp(anchor: Anchor, latest: Frame): Matrix {
+        val similarity = anchor.motion.pose.transform(anchor.bounds.centerX(), anchor.bounds.centerY())
         val delta = perspective(anchor, similarity) ?: similarity
         return Matrix(anchor.fromView).apply {
             postConcat(delta)
@@ -237,7 +282,12 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         val expected = projected.copyOf()
         warp.mapPoints(projected)
         similarity.mapPoints(expected)
-        val tolerance = maxOf(3f, b.height() * 0.38f)
+        // In a portrait preview the buffer height can be the *length* of the line.
+        // Do not let a moving paper corner displace a well-matched row of digits.
+        val shortSide = minOf(b.width(), b.height())
+        val tolerance = if (anchor.motion.lastMatchAt == anchor.motion.lastGoodAt) {
+            (shortSide * 0.12f).coerceIn(1f, 2f)
+        } else maxOf(3f, shortSide * 0.38f)
         return warp.takeIf {
             (projected.indices step 2).all { i ->
                 hypot(projected[i] - expected[i], projected[i + 1] - expected[i + 1]) <= tolerance

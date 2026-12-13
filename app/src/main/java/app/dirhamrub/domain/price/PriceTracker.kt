@@ -88,6 +88,16 @@ class PriceTracker(
         tracks.removeAll { it.id in ids }
     }
 
+    /** Первая находка ещё не видна. Её координаты нужны для сопоставления со вторым кадром OCR. */
+    internal data class Pending(val id: Long, val value: BigDecimal, val box: Box, val extent: Box)
+
+    internal fun pending(): List<Pending> = tracks.asSequence()
+        .filter { !it.shown && it.confident && !it.isOld && it.history and 1 == 1 }
+        .sortedByDescending { it.score }
+        .take(maxLabels)
+        .map { Pending(it.id, it.value, it.box, it.extent) }
+        .toList()
+
     internal fun needsVerification(id: Long): Boolean =
         tracks.any { it.id == id && it.pendingValue != null }
 

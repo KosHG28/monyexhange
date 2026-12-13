@@ -40,11 +40,14 @@ internal class PriceMotion(
     private val cx = bounds.centerX
     private val cy = bounds.centerY
     private val tolerance = if (usesOutline) 8 else (minOf(bounds.width, bounds.height) * 0.18f).toInt().coerceIn(2, 5)
-    private val print = PricePrint.capture(image, digits, cx, cy)
-    private var lastSearchAt = timestamp
+    private val row = PricePrint.capture(image, bounds, cx, cy)
+    private val amount = if (bounds == digits) row else PricePrint.capture(image, digits, cx, cy)
+    private var prior: PricePose? = null
+    private var priorAt = timestamp
+    private var lastAttemptAt = timestamp
     var features = outline ?: priceFeatures(image, bounds)
         private set
-    val canFollow = features.size >= 2 || print != null
+    val canFollow = features.size >= 2 || row != null
     var pose = PricePose(cx, cy)
         private set
     var lastGoodAt = timestamp
@@ -52,41 +55,51 @@ internal class PriceMotion(
     var lastMatchAt = timestamp
         private set
 
-    fun advance(previous: PriceLuma, current: PriceLuma, nowNs: Long): Boolean {
-        val gapMs = (nowNs - lastGoodAt) / 1_000_000L
-        val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
-        val next = followPrice(previous, current, features, radius, tolerance)
-        if (next.size >= 2) {
-            features = next
-            pose = fitPricePose(next, cx, cy, pose)
-            if (nowNs - lastMatchAt >= PRINT_CHECK_NS && print?.locate(current, pose, radius = 1) != null) {
-                lastMatchAt = nowNs
-            }
-        } else {
-            // После смаза мелкие опорные точки могут оказаться за пределами окна поиска.
-            // Ищем строку от последнего удачного положения, не накапливая ошибки прогноза.
-            if (print == null || lastSearchAt > lastGoodAt && nowNs - lastSearchAt < RETRY_NS) return false
-            lastSearchAt = nowNs
-            pose = print.locate(current, pose, radius = minOf(radius * 2, 20)) ?: return false
-            lastMatchAt = nowNs
-            features = features.mapNotNull { feature ->
-                val x = feature.origin.x - cx
-                val y = feature.origin.y - cy
-                val px = (pose.x + pose.a * x - pose.b * y).roundToInt()
-                val py = (pose.y + pose.b * x + pose.a * y).roundToInt()
-                if (px in PATCH_RADIUS until current.width - PATCH_RADIUS &&
-                    py in PATCH_RADIUS until current.height - PATCH_RADIUS) {
-                    feature.copy(position = PricePoint(px, py))
-                } else null
-            }
-        }
-        lastGoodAt = nowNs
-        return true
+    private fun predicted(nowNs: Long): PricePose {
+        val p = prior ?: return pose
+        val dt = lastGoodAt - priorAt
+        if (dt <= 0L) return pose
+        val ratio = ((nowNs - lastGoodAt).toFloat() / dt).coerceIn(0f, 1.5f)
+        return PricePose(
+            pose.x + (pose.x - p.x).coerceIn(-18f, 18f) * ratio,
+            pose.y + (pose.y - p.y).coerceIn(-18f, 18f) * ratio,
+            pose.a + (pose.a - p.a).coerceIn(-0.09f, 0.09f) * ratio,
+            pose.b + (pose.b - p.b).coerceIn(-0.09f, 0.09f) * ratio,
+        )
     }
 
-    private companion object {
-        const val PRINT_CHECK_NS = 120_000_000L
-        const val RETRY_NS = 50_000_000L
+    fun advance(previous: PriceLuma, current: PriceLuma, nowNs: Long): Boolean {
+        // A covered price needs no wide search on every high-refresh camera frame.
+        if (lastAttemptAt > lastGoodAt && nowNs - lastAttemptAt < 32_000_000L) return false
+        lastAttemptAt = nowNs
+        val gapMs = (nowNs - lastGoodAt) / 1_000_000L
+        val radius = (gapMs / 8 + 4).coerceIn(6L, 15L).toInt()
+        val prediction = predicted(nowNs)
+        val match = row?.follow(current, prediction, (radius * 3).coerceAtMost(36))
+            ?: if (prediction != pose && lastGoodAt == lastMatchAt) row?.follow(current, pose, radius * 2) else null
+        val next = if (usesOutline || match == null) followPrice(previous, current, features, radius, tolerance)
+            else emptyList()
+        val measured = when {
+            match != null -> match
+            next.size >= 2 -> fitPricePose(next, cx, cy, pose)
+            else -> return false
+        }
+        prior = pose
+        priorAt = lastGoodAt
+        pose = measured
+        features = if (next.size >= 2) next else features.mapNotNull { feature ->
+            val x = feature.origin.x - cx
+            val y = feature.origin.y - cy
+            val px = (pose.x + pose.a * x - pose.b * y).roundToInt()
+            val py = (pose.y + pose.b * x + pose.a * y).roundToInt()
+            if (px in PATCH_RADIUS until current.width - PATCH_RADIUS &&
+                py in PATCH_RADIUS until current.height - PATCH_RADIUS) {
+                feature.copy(position = PricePoint(px, py))
+            } else null
+        }
+        if (amount != null && amount.similarity(current, pose) >= 0.85f) lastMatchAt = nowNs
+        lastGoodAt = nowNs
+        return true
     }
 }
 

@@ -70,7 +70,7 @@ internal fun PriceOverlay(
                     trackingBoost = true
                 }
                 accentDeadline = current.labels.maxOfOrNull {
-                    if (!current.isVisible(it)) 0L else it.shownAt + if (it.embedded) EMBEDDED_ACCENT_MS else REVEAL_MS
+                    if (it.embedded || !current.isVisible(it)) 0L else it.shownAt + REVEAL_MS
                 } ?: 0L
                 redraw.trySend(Unit)
                 if (trackingBoost) {
@@ -95,7 +95,10 @@ internal fun PriceOverlay(
             },
             boxFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL },
             patch = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL },
-            embed = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = metrics.mainTypeface },
+            embed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = metrics.mainTypeface
+                fontFeatureSettings = "tnum"
+            },
             outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 1.5f * density
@@ -109,11 +112,13 @@ internal fun PriceOverlay(
             main = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = metrics.mainTextPx
                 typeface = metrics.mainTypeface
+                fontFeatureSettings = "tnum"
                 color = android.graphics.Color.WHITE
             },
             sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = metrics.subTextPx
                 typeface = metrics.subTypeface
+                fontFeatureSettings = "tnum"
                 color = android.graphics.Color.WHITE
             },
             accent = BRAND_BLUE,
@@ -148,8 +153,7 @@ internal fun PriceOverlay(
                         if (pose != null) c.concat(pose)
                     }
                     if (l.embedded) {
-                        val accent = if (reduceMotion) 1f else ((now - l.shownAt) / EMBEDDED_ACCENT_MS.toFloat()).coerceIn(0f, 1f)
-                        drawEmbedded(c, l, a, paints, accent)
+                        drawEmbedded(c, l, a, paints)
                         if (transformed) c.restore()
                         continue
                     }
@@ -209,11 +213,9 @@ internal fun PriceOverlay(
 
 /**
  * Сумма, вписанная в ценник: подложка цвета бумаги с мягким краем закрывает старую цену,
- * подчёркивание отличает перевод от оригинала, старая цена зачёркнута.
- * Подложка и сумма видны сразу. [accent] 0..1 задаёт движение черты.
+ * сумма и уменьшенный знак валюты выровнены по одной базовой линии.
  */
-private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, paints: OverlayPaints, accent: Float) {
-    val accentIn = easeOut(accent)
+private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, paints: OverlayPaints) {
     // Наклонный ценник: всё посчитано ровно в системе строки — поворачиваем холст вокруг её центра.
     val tilted = l.angle != 0f
     if (tilted) {
@@ -233,24 +235,20 @@ private fun drawEmbedded(c: android.graphics.Canvas, l: PriceLabel, a: Int, pain
     paints.embed.color = l.ink
     paints.embed.alpha = a
     c.drawText(l.text, l.textX, l.textY, paints.embed)
+    paints.embed.textSize = l.textSize * EMBEDDED_UNIT_SCALE
+    paints.embed.alpha = (a * 0.65f).toInt()
+    c.drawText(l.unit, l.unitX, l.textY, paints.embed)
 
-    if (accentIn > 0f) {
-        val m = l.mark
-        paints.patch.color = if (l.isOld) l.ink else paints.accent
+    l.strike?.let {
+        paints.patch.color = l.ink
         paints.patch.alpha = a
-        c.drawRect(m.left, m.top, m.left + m.width() * accentIn, m.bottom, paints.patch)
+        c.drawRect(it, paints.patch)
     }
 
     if (tilted) c.restore()
 }
 
-private fun easeOut(p: Float): Float {
-    val q = 1f - p
-    return 1f - q * q * q
-}
-
-/** Длительность акцента вписанной суммы и появления отдельной плашки. */
-private const val EMBEDDED_ACCENT_MS = 120L
+/** Длительность появления отдельной плашки. */
 private const val REVEAL_MS = 380L
 
 /**

@@ -12,7 +12,7 @@ import app.dirhamrub.domain.wallet.Currency
  * Готовая к отрисовке метка: строка, прямоугольники и контур посчитаны заранее, draw только рисует.
  *
  * Два вида. Вписанная ([embedded]): старая цена закрашена цветом бумаги ценника, сумма в итоговой валюте
- * написана поверх цветом его цифр и подчёркнута красным (старая цена — зачёркнута).
+ * написана поверх цветом его цифр (старая цена — зачёркнута).
  * Плашка: метка в фокусе (цена ближе всех к центру экрана) — крупнее, с хвостиком и уголками «прицела»,
  * остальные — короткие плашки «224 ₽» над ценой. Подробности фокуса — в карточке внизу экрана.
  */
@@ -44,25 +44,25 @@ class PriceLabel(
     val paperShader: Shader? = null,
     val ink: Int = 0,
     val textSize: Float = 0f,
+    val unit: String = "",
+    val unitX: Float = 0f,
     val feather: RectF = EMPTY_RECT,
     val radius: Float = 0f,
-    /** Вписанная: подчёркивание (знак пересчёта) или зачёркивание у старой цены. */
-    val mark: RectF = EMPTY_RECT,
+    val strike: RectF? = null,
     /** Вписанная: наклон ценника, градусы; рисуется поворотом холста вокруг ([pivotX], [pivotY]). */
     val angle: Float = 0f,
     val pivotX: Float = 0f,
     val pivotY: Float = 0f,
-    /** Когда метка впервые появилась (мс, uptime) — начало анимации плашки или акцента. */
+    /** Когда метка впервые появилась (мс, uptime) — начало анимации плашки. */
     val shownAt: Long = 0L,
     /** Сумма в итоговой валюте по выбранной карте (или ЦБ) — для карточки, шторки и TalkBack. */
     val homeAmount: BigDecimal?,
-    /** Сумма по курсу ЦБ — для карточки фокуса (null — не показывать). */
-    val officialAmount: BigDecimal?,
     val sourceCurrency: Currency? = null,
     val needsCurrencyChoice: Boolean = false,
 )
 
 internal val EMPTY_RECT = RectF()
+internal const val EMBEDDED_UNIT_SCALE = 0.78f
 
 /** Цвета ценника под ценой: бумага у начала и у конца строки и цифры (ARGB). */
 class TagColors(val paperStart: Int, val paperEnd: Int, val ink: Int)

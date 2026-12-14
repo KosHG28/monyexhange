@@ -186,12 +186,6 @@
     <string name="camera_card_switch">Карта: %1$s. Переключить</string>
     <string name="camera_official">ЦБ</string>
     <string name="camera_unionpay">UnionPay</string>
-    <string name="camera_ocr_ml_kit">Распознавание · ML Kit</string>
-    <string name="camera_ocr_waiting">ML Kit · загрузка PaddleOCR</string>
-    <string name="camera_ocr_active">PaddleOCR · основной</string>
-    <string name="camera_ocr_fallback">ML Kit · резерв</string>
-    <string name="camera_ocr_paused">ML Kit · пауза PaddleOCR</string>
-    <string name="camera_ocr_unavailable">PaddleOCR недоступен · ML Kit</string>
     <string name="camera_hint">Наведите на ценник · %1$s</string>
     <string name="camera_paused">Кадр заморожен</string>
     <string name="camera_label_a11y">%1$s %2$s, около %3$s %4$s</string>
@@ -202,23 +196,12 @@
     <string name="camera_mode_now_bubbles">Суммы — плашками над ценами</string>
     <string name="camera_zoom_a11y">Увеличение %1$s</string>
     <string name="camera_hold_hint">Удерживайте экран — оригинальные цены</string>
-    <string name="camera_focus_cbr">ЦБ %1$s %2$s</string>
-    <string name="camera_focus_unionpay">UnionPay %1$s %2$s</string>
     <string name="camera_focus_old">было %1$s</string>
     <string name="camera_focus_open">Подробнее: все карты</string>
-    <string name="camera_focus_add">Добавить в список</string>
-    <string name="camera_focus_add_short">+ В список</string>
-    <string name="camera_focus_best_head">Выгоднее всего</string>
-    <string name="camera_focus_best_other">«%1$s» — %2$s</string>
-    <string name="camera_focus_cheaper">«%1$s» дешевле на %2$s %3$s</string>
-    <string name="camera_focus_cheaper_a11y">«%1$s» дешевле на %2$s %3$s. Выбрать эту карту</string>
-    <string name="camera_basket">В списке: %1$d · %2$s %3$s</string>
-    <string name="camera_basket_total">≈ %1$s %2$s</string>
-    <string name="camera_basket_to_calc">В калькулятор</string>
-    <string name="camera_basket_clear">Очистить список</string>
+    <string name="camera_focus_rate">%1$s · %2$s</string>
+    <string name="camera_focus_receipt_date">Чек от %1$s</string>
     <string name="price_sheet_old">старая цена</string>
     <string name="price_sheet_to_calc">В калькулятор</string>
-    <string name="price_sheet_add">+ к сумме</string>
     <string name="camera_error">Камера недоступна</string>
 
     <!-- Разрешение -->

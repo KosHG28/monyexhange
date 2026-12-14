@@ -143,7 +143,6 @@ internal class LivePriceAnalyzer(
                     if (now - lastPaddleAt < PADDLE_INTERVAL_MS) return
                     if (recoverOcr(TAG) { startPaddle(paddle, image, toView, now, revision) } == true) return
                 }
-                paddle?.fallbackUsed()
                 // Only use camera-owned images to reacquire a price. Detached input releases the camera frame immediately.
                 val confirmedFocus = pipeline.frames.value.focus?.unsure == false
                 if (useNativePriceRead(tracked, prefersNative, missedReads, now - lastNativeProbe >= NATIVE_PROBE_INTERVAL_MS, confirmedFocus)) {
@@ -271,7 +270,7 @@ internal class LivePriceAnalyzer(
                 executor.execute {
                     if (paddleRead === request) {
                         paddleRead = null
-                        completePaddle(engine, request, readings, uprightToView)
+                        completePaddle(request, readings, uprightToView)
                     }
                 }
             }) return false
@@ -282,7 +281,7 @@ internal class LivePriceAnalyzer(
     }
 
     private fun completePaddle(
-        engine: FlagshipPriceRecognizer, request: PaddleRead, readings: List<PaddlePriceRead>?, uprightToView: Matrix,
+        request: PaddleRead, readings: List<PaddlePriceRead>?, uprightToView: Matrix,
     ) {
         if (request.transform != sensorToView || request.aimRevision != pipeline.tagAimRevision() ||
             request.currency != pipeline.spendCurrency() || !pipeline.isLive(generation)) return
@@ -291,7 +290,6 @@ internal class LivePriceAnalyzer(
         }
         if (detection == null || detection.prices.none { it.confident && !it.isOld }) {
             paddleRetryAt = SystemClock.uptimeMillis() + PADDLE_FALLBACK_MS
-            engine.fallbackUsed()
             return
         }
         // A timeout or miss must leave the survey due so ML Kit gets the very next frame.
@@ -299,7 +297,6 @@ internal class LivePriceAnalyzer(
         focusRetry.observed(true)
         prefersNative = false
         missedReads = 0
-        engine.primaryUsed()
         publish(detection, request.timestamp, request.boxes, request.aimRevision)
     }
 

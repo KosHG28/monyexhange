@@ -43,10 +43,12 @@ class PricePipeline(private val metrics: LabelMetrics) {
     private val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = metrics.mainTextPx
         typeface = metrics.mainTypeface
+        fontFeatureSettings = "tnum"
     }
     private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = metrics.subTextPx
         typeface = metrics.subTypeface
+        fontFeatureSettings = "tnum"
     }
     private val mainMetrics = mainPaint.fontMetrics
     private val subMetrics = subPaint.fontMetrics
@@ -54,7 +56,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
     @Volatile private var spend: Currency = Currency.AED
     @Volatile private var home: Currency = Currency.RUB
     @Volatile private var homePerUnit: BigDecimal? = null
-    @Volatile private var officialPerUnit: BigDecimal? = null
     @Volatile private var viewWidth = 0f
     @Volatile private var viewHeight = 0f
     @Volatile private var topInset = 0f
@@ -67,13 +68,13 @@ class PricePipeline(private val metrics: LabelMetrics) {
     /** Вписывать суммы в ценники (иначе — плашки над ценами). */
     @Volatile var embedded: Boolean = true
         private set
-    private val embedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = metrics.mainTypeface }
+    private val embedPaint = Paint(mainPaint)
     /** Цвета ценников по меткам — их берёт из кадров [TagColorAnalyzer], сглаженно. */
     private val colors = HashMap<Long, TagColors>()
     private data class LabelContent(
         val value: BigDecimal, val currency: Currency, val home: Currency,
-        val rate: BigDecimal?, val official: BigDecimal?,
-        val amount: String, val homeAmount: BigDecimal?, val officialAmount: BigDecimal?,
+        val rate: BigDecimal?,
+        val amount: String, val homeAmount: BigDecimal?, val homeNumber: String?,
     )
     private val contents = HashMap<Long, LabelContent>()
 
@@ -89,11 +90,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
     private val _frames = MutableStateFlow(LabelFrame.EMPTY)
     val frames: StateFlow<LabelFrame> = _frames.asStateFlow()
 
-    /**
-     * Валюты и курсы для подписей: [homePerUnit] — по выбранной карте (или ЦБ, если карт нет),
-     * [officialPerUnit] — курс ЦБ для второй строки (null — не показывать).
-     */
-    fun setRates(spend: Currency, home: Currency, homePerUnit: BigDecimal?, officialPerUnit: BigDecimal?) {
+    /** Курс за единицу валюты трат по выбранному способу оплаты или справочному источнику. */
+    fun setRates(spend: Currency, home: Currency, homePerUnit: BigDecimal?) {
         synchronized(this) {
             if (spend != this.spend) {
                 // Другая валюта трат — другой разбор ценников; старые метки сбрасываем.
@@ -105,7 +103,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
             this.spend = spend
             this.home = home
             this.homePerUnit = homePerUnit
-            this.officialPerUnit = officialPerUnit
             publish()
         }
     }
@@ -340,7 +337,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val home = home
         val spend = spend
         val rate = homePerUnit
-        val official = officialPerUnit
         val m = metrics
         val alive = lastTracked.mapTo(HashSet()) { it.id }
         shownAt.keys.retainAll(alive)
@@ -367,7 +363,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
         // Препятствия: рамки всех найденных цен (плашка не закрывает чужую цену) и уже поставленные плашки.
         val boxes = lastTracked.associate { it.id to RectF(it.box.left, it.box.top, it.box.right, it.box.bottom) }
-        val limit = if (embedded && !paused) MAX_EMBEDDED else MAX_LABELS
+        val limit = if (embedded) MAX_EMBEDDED else MAX_LABELS
         val placed = ArrayList<RectF>(limit)
         val labels = ArrayList<PriceLabel>(limit)
 
@@ -383,18 +379,17 @@ class PricePipeline(private val metrics: LabelMetrics) {
             val focused = t.id == focusId
             val needsCurrency = snapshotCurrencies.containsKey(t.id) && snapshotCurrencies[t.id] == null
             val printed = snapshotCurrencies[t.id] ?: spend
-            val canQuote = printed == spend && (!paused || t.confident)
+            val canQuote = !needsCurrency && printed == spend && (!paused || t.confident)
             val rowRate = rate.takeIf { canQuote }
-            val rowOfficial = official.takeIf { canQuote }
             val cached = contents[t.id]
             val content = if (cached != null && cached.value == t.value && cached.currency == printed &&
-                cached.home == home && cached.rate == rowRate && cached.official == rowOfficial) cached else {
+                cached.home == home && cached.rate == rowRate) cached else {
                 val homeAmount = rowRate?.let { t.value.multiply(it, MC) }
-                val amount = homeAmount?.let { "${Numbers.cheat(it)} ${home.mark}" }
+                val homeNumber = homeAmount?.let(Numbers::cheat)
+                val amount = homeNumber?.let { "$it ${home.mark}" }
                     ?: Numbers.groupInput(Numbers.exactInput(t.value)) +
                         if (needsCurrency) "" else " ${printed.mark}"
-                LabelContent(t.value, printed, home, rowRate, rowOfficial, amount, homeAmount,
-                    rowOfficial?.let { t.value.multiply(it, MC) }).also { contents[t.id] = it }
+                LabelContent(t.value, printed, home, rowRate, amount, homeAmount, homeNumber).also { contents[t.id] = it }
             }
             val homeAmount = content.homeAmount
             val amount = content.amount
@@ -408,8 +403,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
             val first = shownAt.getOrPut(t.id) { lastNowMs }
             val alpha = t.alpha
             // Вписываем только уверенные цены с пересчётом: догадку, выглядящую как настоящая цена, не рисуем.
-            if (!paused && embedded && t.confident && homeAmount != null) {
-                val label = embeddedLabel(t, focused, alpha, first, amount, homeAmount, content.officialAmount)
+            if (embedded && t.confident && homeAmount != null && content.homeNumber != null) {
+                val label = embeddedLabel(t, focused, alpha, first, content.homeNumber, home.mark, homeAmount)
                 if (label != null) {
                     labels += label
                     continue
@@ -460,7 +455,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 textY = pill.top + padY - fm.ascent,
                 shownAt = first,
                 homeAmount = homeAmount,
-                officialAmount = content.officialAmount,
                 sourceCurrency = snapshotCurrencies[t.id],
                 needsCurrencyChoice = needsCurrency,
             )
@@ -512,9 +506,9 @@ class PricePipeline(private val metrics: LabelMetrics) {
         focused: Boolean,
         alpha: Float,
         shownAt: Long,
-        text: String,
+        number: String,
+        unit: String,
         homeAmount: BigDecimal,
-        official: BigDecimal?,
     ): PriceLabel? {
         // Наклонный ценник: рамки OCR — вдоль осей экрана и выше самих цифр. Берём высоту цифр
         // «как на ценнике» (по углам слов) и ширину строки из её рамки и наклона, всё рисуем ровно
@@ -534,11 +528,15 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
         val c = readableColors(colors[t.id])
         if (ext.width <= 0f || h <= 0f) return null
-        embedPaint.textSize = h * DIGIT_SHARE / DIGIT_TO_SIZE
-        val measured = embedPaint.measureText(text)
-        if (measured > ext.width) embedPaint.textSize *= ext.width / measured
-        val digitHeight = embedPaint.textSize * DIGIT_TO_SIZE
-        val textW = embedPaint.measureText(text)
+        val initialSize = h * DIGIT_SHARE / DIGIT_TO_SIZE
+        embedPaint.textSize = initialSize
+        val numberWidth = embedPaint.measureText(number) + embedPaint.measureText(" ")
+        embedPaint.textSize = initialSize * EMBEDDED_UNIT_SCALE
+        val measured = numberWidth + embedPaint.measureText(unit)
+        val scale = (ext.width / measured).coerceAtMost(1f)
+        val textSize = initialSize * scale
+        val digitHeight = textSize * DIGIT_TO_SIZE
+        val textW = measured * scale
         val pad = minOf(h * 0.09f, ext.width * 0.06f)
         val patch = RectF(ext.left - pad, ext.top - pad, ext.right + pad, ext.bottom + pad)
         val feather = RectF(patch).apply { inset(-pad * 0.65f, -pad * 0.65f) }
@@ -553,8 +551,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
         val baseline = py + digitHeight / 2f
         val thick = maxOf(1f, digitHeight * 0.07f)
-        // Старая цена — зачёркнута по середине цифр, новая — подчёркнута.
-        val markY = if (t.isOld) py - thick / 2f else baseline + digitHeight * 0.13f
+        val strike = if (t.isOld) RectF(textX, py - thick / 2f, textX + textW, py + thick / 2f) else null
         return PriceLabel(
             id = t.id, value = t.value, isOld = t.isOld, unsure = false, focused = focused,
             alpha = alpha,
@@ -562,23 +559,24 @@ class PricePipeline(private val metrics: LabelMetrics) {
             frame = RectF(t.extent.left, t.extent.top, t.extent.right, t.extent.bottom),
             pill = patch,
             bubble = EMPTY_PATH,
-            text = text,
+            text = number,
             textX = textX,
             textY = baseline,
             embedded = true,
             paper = mix(paperStart, paperEnd),
             paperShader = shader,
             ink = c.ink,
-            textSize = embedPaint.textSize,
+            textSize = textSize,
+            unit = unit,
+            unitX = textX + numberWidth * scale,
             feather = feather,
             radius = h * 0.18f,
-            mark = RectF(textX, markY, textX + textW, markY + thick),
+            strike = strike,
             angle = angle,
             pivotX = px,
             pivotY = py,
             shownAt = shownAt,
             homeAmount = homeAmount,
-            officialAmount = official,
         )
     }
 

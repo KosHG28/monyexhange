@@ -8,10 +8,6 @@ import app.dirhamrub.diag.CrashLog
 import app.dirhamrub.domain.price.PriceLuma
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-
-internal enum class PaddleOcrState { WAITING, ACTIVE, FALLBACK, PAUSED, UNAVAILABLE }
 
 /** Runs the flagship detector and recognizer on a separate thread. */
 internal class FlagshipPriceRecognizer(private val context: Context) : AutoCloseable {
@@ -20,14 +16,11 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
     private val busy = AtomicBoolean()
     @Volatile private var closed = false
     @Volatile private var ready = false
-    @Volatile private var failed = false
     @Volatile private var cooldownUntil = 0L
     private var reader: PaddlePriceEngine? = null
     private var started = false
     private var checkedAt = -POWER_CHECK_MS
     private var allowed = false
-    private val _status = MutableStateFlow(PaddleOcrState.WAITING)
-    val status = _status.asStateFlow()
 
     private fun warm() {
         started = true
@@ -50,8 +43,6 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
                     }
                 }
                 ready = reader != null
-                failed = !ready
-                if (failed) _status.value = PaddleOcrState.UNAVAILABLE
             }
         }
     }
@@ -68,13 +59,6 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
         }
         val paused = !allowed || now < cooldownUntil
         if (!paused && !started) warm()
-        _status.value = when {
-            failed -> PaddleOcrState.UNAVAILABLE
-            paused -> PaddleOcrState.PAUSED
-            !ready -> PaddleOcrState.WAITING
-            _status.value == PaddleOcrState.ACTIVE -> PaddleOcrState.ACTIVE
-            else -> PaddleOcrState.FALLBACK
-        }
         return !paused && ready && !busy.get()
     }
 
@@ -95,14 +79,6 @@ internal class FlagshipPriceRecognizer(private val context: Context) : AutoClose
             onRead(text)
         }
         return true
-    }
-
-    fun primaryUsed() {
-        if (!closed && ready && SystemClock.uptimeMillis() >= cooldownUntil) _status.value = PaddleOcrState.ACTIVE
-    }
-
-    fun fallbackUsed() {
-        if (_status.value == PaddleOcrState.ACTIVE) _status.value = PaddleOcrState.FALLBACK
     }
 
     @Synchronized

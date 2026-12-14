@@ -4,21 +4,19 @@ import androidx.camera.core.ZoomState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenuItem
@@ -43,64 +41,60 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.dirhamrub.R
-import app.dirhamrub.domain.MC
-import app.dirhamrub.domain.Numbers
-import app.dirhamrub.domain.wallet.Currency
+import app.dirhamrub.domain.wallet.BankCard
 import app.dirhamrub.domain.wallet.Wallet
+import app.dirhamrub.ui.main.PayIcon
 import app.dirhamrub.ui.theme.AppTheme
-import app.dirhamrub.ui.theme.CardPalette
-import app.dirhamrub.ui.theme.DarkColors
 import app.dirhamrub.ui.theme.motion
-import java.math.BigDecimal
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal val CAMERA_CONTROL_SIZE = 48.dp
+private val controlShape = RoundedCornerShape(14.dp)
+private val controlBackground = Color.Black.copy(alpha = 0.48f)
+private val controlOutline = Color.White.copy(alpha = 0.14f)
+
+private fun Modifier.cameraControl(background: Color = controlBackground) =
+    clip(controlShape).background(background).border(0.5.dp, controlOutline, controlShape)
+
 /** Кнопки зума 1× 2× 4× — только те, что поддерживает камера; текущий — подсвечен. */
 @Composable
-internal fun ZoomChips(zoom: ZoomState?, onZoom: (Float) -> Unit, modifier: Modifier = Modifier) {
+private fun ZoomChips(zoom: ZoomState?, enabled: Boolean, onZoom: (Float) -> Unit) {
     val min = zoom?.minZoomRatio ?: 1f
     val max = zoom?.maxZoomRatio ?: 1f
     val presets = ZOOM_PRESETS.filter { it >= min - 0.01f && it <= max + 0.01f }
     if (presets.size < 2) return
     val ratio = zoom?.zoomRatio ?: 1f
     val current = presets.minBy { abs(it - ratio) }.takeIf { abs(it - ratio) < 0.25f }
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(Scrim),
-    ) {
+    Row(Modifier.cameraControl()) {
         for (p in presets) {
             val selected = p == current
             val label = "${p.roundToInt()}×"
             val desc = stringResource(R.string.camera_zoom_a11y, label)
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .selectable(selected = selected, role = Role.RadioButton) { onZoom(p) }
+                    .size(CAMERA_CONTROL_SIZE)
+                    .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) { onZoom(p) }
                     .semantics { contentDescription = desc },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
-                        style = AppTheme.type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (selected) CardPalette.star else Color.White,
+                        style = AppTheme.type.label.copy(fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
+                        color = Color.White,
                     )
                 }
             }
@@ -133,36 +127,6 @@ internal fun TopToast(text: String?, modifier: Modifier = Modifier) {
     )
 }
 
-@Composable
-internal fun CameraOcrStatus(verifier: FlagshipPriceRecognizer?, modifier: Modifier = Modifier) {
-    val status = verifier?.status?.collectAsStateWithLifecycle()?.value
-    val label = when (status) {
-        PaddleOcrState.WAITING -> R.string.camera_ocr_waiting
-        PaddleOcrState.ACTIVE -> R.string.camera_ocr_active
-        PaddleOcrState.FALLBACK -> R.string.camera_ocr_fallback
-        PaddleOcrState.PAUSED -> R.string.camera_ocr_paused
-        PaddleOcrState.UNAVAILABLE -> R.string.camera_ocr_unavailable
-        null -> R.string.camera_ocr_ml_kit
-    }
-    Box(
-        modifier
-            .padding(horizontal = 12.dp)
-            .heightIn(min = 26.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Scrim)
-            .padding(horizontal = 10.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            stringResource(label),
-            style = AppTheme.type.label.copy(fontSize = 12.sp),
-            color = if (status == PaddleOcrState.ACTIVE) DarkColors.good else Color.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
 /** Прицел в центре свободной части экрана: цена под ним попадает в фокус. */
 @Composable
 internal fun Reticle(topReserve: Float, bottomReserve: Float) {
@@ -184,65 +148,77 @@ internal fun FocusRing(at: Offset) {
     }
 }
 
-/** Один ряд кнопок: назад, карта, режим «в ценнике / плашки», фонарик, пауза. */
 @Composable
 internal fun TopControls(
     wallet: Wallet,
+    card: BankCard?,
     viaUnionPay: Boolean,
     torch: Boolean,
-    paused: Boolean,
     embedded: Boolean,
     onBack: () -> Unit,
     onSelectCard: (String) -> Unit,
     onTorch: () -> Unit,
-    onPause: () -> Unit,
     onToggleMode: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundButton(R.drawable.ic_camera_back, stringResource(R.string.camera_back), onBack)
-        Spacer(Modifier.width(6.dp))
-        // Карта занимает свободное место; длинное название сокращается, кнопки справа на месте.
-        Box(Modifier.weight(1f)) { CardSwitch(wallet, viaUnionPay, onSelectCard) }
-        Spacer(Modifier.width(4.dp))
-        RoundButton(
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            CameraButton(R.drawable.ic_camera_back, stringResource(R.string.camera_back), onBack)
+            CardSwitch(wallet, card, viaUnionPay, onSelectCard, Modifier.weight(1f, fill = false))
+        }
+        Spacer(Modifier.width(12.dp))
+        CameraButton(
             if (embedded) R.drawable.ic_mode_embed else R.drawable.ic_mode_bubbles,
             stringResource(if (embedded) R.string.camera_mode_to_bubbles else R.string.camera_mode_to_embed),
             onToggleMode,
         )
-        Spacer(Modifier.width(4.dp))
-        RoundButton(
+        Spacer(Modifier.width(8.dp))
+        CameraButton(
             if (torch) R.drawable.ic_flash_on else R.drawable.ic_flash_off,
             stringResource(if (torch) R.string.camera_torch_off else R.string.camera_torch_on),
             onTorch,
-        )
-        Spacer(Modifier.width(4.dp))
-        RoundButton(
-            if (paused) R.drawable.ic_play else R.drawable.ic_pause,
-            stringResource(if (paused) R.string.camera_resume else R.string.camera_pause),
-            onPause,
-            highlighted = paused,
         )
     }
 }
 
 @Composable
-internal fun RoundButton(icon: Int, description: String, onClick: () -> Unit, highlighted: Boolean = false) {
+internal fun BottomControls(zoom: ZoomState?, paused: Boolean, onZoom: (Float) -> Unit, onPause: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        ZoomChips(zoom, enabled = !paused, onZoom)
+        Spacer(Modifier.weight(1f))
+        CameraButton(
+            if (paused) R.drawable.ic_play else R.drawable.ic_pause,
+            stringResource(if (paused) R.string.camera_resume else R.string.camera_pause),
+            onPause,
+            highlighted = paused,
+            compact = true,
+        )
+    }
+}
+
+@Composable
+private fun CameraButton(icon: Int, description: String, onClick: () -> Unit, highlighted: Boolean = false, compact: Boolean = false) {
     val colors = AppTheme.colors
     Box(
         modifier = Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(if (highlighted) colors.accent else Scrim)
+            .size(CAMERA_CONTROL_SIZE)
             .clickable(role = Role.Button, onClickLabel = description, onClick = onClick)
             .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.CenterEnd,
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        Box(
+            Modifier.size(if (compact) 44.dp else CAMERA_CONTROL_SIZE)
+                .cameraControl(if (highlighted) colors.accentSoft else controlBackground),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(painterResource(icon), contentDescription = null,
+                tint = if (highlighted) colors.accent else Color.White, modifier = Modifier.size(22.dp))
+        }
     }
 }
 
@@ -251,39 +227,39 @@ internal fun RoundButton(icon: Int, description: String, onClick: () -> Unit, hi
  * (лучший — снова автовыбор). Без карт — «ЦБ» (или «UnionPay»).
  */
 @Composable
-internal fun CardSwitch(wallet: Wallet, viaUnionPay: Boolean, onSelect: (String) -> Unit) {
+private fun CardSwitch(wallet: Wallet, card: BankCard?, viaUnionPay: Boolean, onSelect: (String) -> Unit, modifier: Modifier) {
     val colors = AppTheme.colors
-    val card = wallet.pick(null)
     val title = card?.name ?: stringResource(if (viaUnionPay) R.string.camera_unionpay else R.string.camera_official)
     val desc = stringResource(R.string.camera_card_switch, title)
     var open by remember { mutableStateOf(false) }
-    Box {
+    Box(modifier) {
         Row(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Scrim)
-                .clickable(role = Role.Button, enabled = wallet.usable.size > 1) { open = true }
+                .heightIn(min = CAMERA_CONTROL_SIZE)
+                .cameraControl()
+                .clickable(role = Role.Button, enabled = wallet.usable.isNotEmpty()) { open = true }
                 .semantics { contentDescription = desc }
-                .padding(start = 16.dp, end = 14.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (card != null) PayIcon(card, modifier = Modifier.size(24.dp, 16.dp))
             Text(
                 title,
                 style = AppTheme.type.bodyStrong,
                 color = Color.White,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (wallet.usable.size > 1) {
-                Spacer(Modifier.width(6.dp))
+            if (wallet.usable.isNotEmpty()) {
                 Icon(painterResource(R.drawable.ic_chevron_down), contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
             }
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = colors.surface) {
             for (c in wallet.usable) {
                 DropdownMenuItem(
+                    leadingIcon = { PayIcon(c) },
                     text = {
                         Text(
                             c.name + if (c.id == card?.id) "  ✓" else "",
@@ -304,82 +280,13 @@ internal fun CardSwitch(wallet: Wallet, viaUnionPay: Boolean, onSelect: (String)
 }
 
 @Composable
-internal fun BottomStrip(
-    basket: List<String>,
-    hint: String?,
-    spend: Currency,
-    home: Currency,
-    homePerUnit: BigDecimal?,
-    onToCalculator: () -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = AppTheme.colors
-    val type = AppTheme.type
-    Box(
-        modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (basket.isNotEmpty()) {
-            val total = basket.fold(BigDecimal.ZERO) { acc, s -> acc.add(Numbers.parse(s) ?: BigDecimal.ZERO, MC) }
-            val homeTotal = homePerUnit?.let { total.multiply(it, MC) }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(colors.surface)
-                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        stringResource(R.string.camera_basket, basket.size, Numbers.money(total), spend.mark),
-                        style = type.label,
-                        color = colors.muted,
-                        maxLines = 1,
-                    )
-                    Text(
-                        stringResource(R.string.camera_basket_total, homeTotal?.let(Numbers::moneyWhole) ?: "—", home.mark),
-                        style = type.number.copy(fontSize = 20.sp, lineHeight = 26.sp),
-                        color = colors.ink,
-                        maxLines = 1,
-                    )
-                }
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onClear),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.ic_close),
-                        contentDescription = stringResource(R.string.camera_basket_clear),
-                        tint = colors.muted,
-                    )
-                }
-                Box(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.accent)
-                        .clickable(role = Role.Button, onClick = onToCalculator)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(stringResource(R.string.camera_basket_to_calc), style = type.bodyStrong, color = colors.onAccent)
-                }
-            }
-        } else if (hint != null) {
-            Text(
-                hint,
-                style = type.bodyStrong,
-                color = Color.White,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Scrim)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            )
-        }
-    }
+internal fun CameraHint(text: String) {
+    Text(
+        text,
+        style = AppTheme.type.bodyStrong,
+        color = Color.White,
+        modifier = Modifier
+            .cameraControl()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
 }

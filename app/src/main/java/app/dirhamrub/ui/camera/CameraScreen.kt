@@ -45,11 +45,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -282,13 +285,13 @@ private fun CameraContent(
     DisposableEffect(pipeline) {
         onDispose { pipeline.setPaused(true) }
     }
-    val selectedQuote = quote.of(wallet.pick(null)?.id)
+    val selectedCard = wallet.pick(null)
+    val selectedQuote = quote.of(selectedCard?.id)
     val homePerUnit = selectedQuote?.homePerUnit ?: quote.official
-    // Сравнение с самой дешёвой из остальных карт — для карточки фокуса (как на главном экране).
-    val comparison = quote.compare(wallet.pick(null)?.id)?.takeIf { Numbers.percent(it.percent) != "0" }
+    val isBest = selectedQuote != null && quote.quotes.size > 1 && quote.best?.card?.id == selectedQuote.card.id
     LaunchedEffect(pipeline, embedded) { pipeline.setEmbedded(embedded) }
-    LaunchedEffect(pipeline, wallet.spend, wallet.home, homePerUnit, quote.official) {
-        pipeline.setRates(wallet.spend, wallet.home, homePerUnit, quote.official.takeIf { selectedQuote != null })
+    LaunchedEffect(pipeline, wallet.spend, wallet.home, homePerUnit) {
+        pipeline.setRates(wallet.spend, wallet.home, homePerUnit)
     }
 
     // У OCR свой темп. Координаты меток обновляются по свежим кадрам отдельно.
@@ -437,8 +440,6 @@ private fun CameraContent(
 
     var sheet by remember { mutableStateOf<PriceLabel?>(null) }
     val reveal = remember { mutableStateOf(false) }
-    var basket by rememberSaveable { mutableStateOf(listOf<String>()) }
-
     var bottomHeight by remember { mutableIntStateOf(0) }
 
     val frame = pipeline.frames.collectAsState()
@@ -466,7 +467,7 @@ private fun CameraContent(
     // Карточка фокуса перерисовывается только когда меняется её содержимое, а не на каждом кадре OCR.
     val focus by remember {
         derivedStateOf {
-            frame.value.focus?.let { FocusInfo(it.id, it.value, it.isOld, it.unsure, it.homeAmount, it.officialAmount, it.sourceCurrency) }
+            frame.value.focus?.let { FocusInfo(it.id, it.value, it.isOld, it.unsure, it.homeAmount, it.sourceCurrency, it.needsCurrencyChoice) }
         }
     }
     val a11y = remember {
@@ -496,15 +497,15 @@ private fun CameraContent(
             Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         }
 
-        // Сверху — ряд кнопок, снизу — зум, карточка цены в фокусе и список: метки туда не ставим.
+        // Резервируем место под кнопки и результат, чтобы метки не перекрывали их.
         // Низ меряется по самой высокой раскладке за сеанс: метки не прыгают, когда карточка появляется.
-        var ocrStatusHeight by remember { mutableIntStateOf(0) }
+        var topControlsHeight by remember { mutableIntStateOf(0) }
         val topReserve = with(density) {
-            (WindowInsets.safeDrawing.getTop(this) + 64.dp.roundToPx() +
-                if (paused) 0 else maxOf(ocrStatusHeight, 30.dp.roundToPx())).toFloat()
+            (WindowInsets.safeDrawing.getTop(this) + maxOf(topControlsHeight, (CAMERA_CONTROL_SIZE + 16.dp).roundToPx())).toFloat()
         }
         val bottomReserve = with(density) {
-            maxOf(bottomHeight, WindowInsets.safeDrawing.getBottom(this) + 120.dp.roundToPx()).toFloat()
+            val minHeight = CAMERA_CONTROL_SIZE + CAMERA_RESULT_HEIGHT + 24.dp
+            maxOf(bottomHeight, WindowInsets.safeDrawing.getBottom(this) + minHeight.roundToPx()).toFloat()
         }
         val hitSlop = with(density) { 8.dp.toPx() }
         var overlaySize by remember { mutableStateOf(IntSize.Zero) }
@@ -651,38 +652,20 @@ private fun CameraContent(
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
             TopControls(
                 wallet = wallet,
+                card = selectedCard,
                 viaUnionPay = quote.viaUnionPay,
                 torch = torch,
-                paused = paused,
                 embedded = embedded,
                 onBack = onBack,
                 onSelectCard = onSelectCard,
                 onTorch = { torch = !torch },
-                onPause = {
-                    if (paused) paused = false else {
-                        val bitmap = runCatching { previewHolder[0]?.bitmap }.getOrNull()
-                        if (bitmap != null) {
-                            captured = bitmap
-                            paused = true
-                        } else {
-                            android.widget.Toast.makeText(context, R.string.camera_photo_retry, android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                },
                 onToggleMode = {
                     onEmbeddedChange(!embedded)
                     modeToast = !embedded
                     modeToastKey++
                 },
+                modifier = Modifier.onSizeChanged { topControlsHeight = it.height },
             )
-            if (!paused && bindError == null) {
-                CameraOcrStatus(
-                    verifier,
-                    Modifier.align(Alignment.CenterHorizontally)
-                        .onSizeChanged { ocrStatusHeight = it.height }
-                        .padding(bottom = 4.dp),
-                )
-            }
             // Режим камеры: ценники или табло обменника.
             // Короткие подсказки — под кнопками, а не над карточкой: низ экрана не прыгает.
             TopToast(
@@ -701,21 +684,33 @@ private fun CameraContent(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onSizeChanged { if (it.height > bottomHeight) bottomHeight = it.height }
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!paused) {
-                ZoomChips(
-                    zoom,
-                    onZoom = {
-                        userZoomed = true
-                        camera.setZoomRatio(it)
-                    },
-                    modifier = Modifier.align(Alignment.End),
-                )
-            }
+            BottomControls(
+                zoom = zoom,
+                paused = paused,
+                onZoom = {
+                    userZoomed = true
+                    camera.setZoomRatio(it)
+                },
+                onPause = {
+                    if (paused) {
+                        paused = false
+                    } else {
+                        val bitmap = runCatching { previewHolder[0]?.bitmap }.getOrNull()
+                        if (bitmap != null) {
+                            captured = bitmap
+                            paused = true
+                        } else {
+                            android.widget.Toast.makeText(context, R.string.camera_photo_retry, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
             // Подробности — у одной цены, ближайшей к центру: на самом кадре только короткие плашки.
             // Карточка выезжает снизу с лёгкой пружинкой; пока уезжает — показывает последнюю цену.
             val reduceMotion = LocalReduceMotion.current
@@ -735,38 +730,26 @@ private fun CameraContent(
                     info = info,
                     spend = info.printedCurrency ?: wallet.spend,
                     home = wallet.home,
-                    cardName = wallet.pick(null)?.name,
-                    cardQuote = selectedQuote,
+                    card = selectedCard,
+                    quote = selectedQuote,
+                    referenceRate = quote.official,
                     viaUnionPay = quote.viaUnionPay,
-                    comparison = comparison,
+                    isBest = isBest,
                     onOpen = { sheet = frame.value.focus?.takeIf { it.id == info.id && it.value == info.value } },
-                    onAdd = {
-                        val label = frame.value.focus?.takeIf { it.id == info.id && it.value == info.value }
-                        if (label != null && (label.unsure || label.sourceCurrency?.let { it != wallet.spend } == true)) sheet = label
-                        else if (label != null) basket = basket + info.value.toPlainString()
-                    },
-                    onSelectCard = onSelectCard,
                 )
             }
-            BottomStrip(
-                basket = basket,
-                hint = when {
-                    photoReading -> stringResource(R.string.camera_photo_reading)
-                    paused && (photoError || nothingFound) -> stringResource(R.string.camera_photo_retry)
-                    nothingFound && focus == null -> stringResource(R.string.camera_hint, "${wallet.spend.flag} ${wallet.spend.code}")
-                    else -> null
-                },
-                spend = wallet.spend,
-                home = wallet.home,
-                homePerUnit = homePerUnit,
-                onToCalculator = { onToCalculator(basket.mapNotNull { Numbers.parse(it) }, wallet.spend) },
-                onClear = { basket = emptyList() },
-            )
+            val hint = when {
+                photoReading -> stringResource(R.string.camera_photo_reading)
+                paused && (photoError || nothingFound) -> stringResource(R.string.camera_photo_retry)
+                nothingFound && focus == null -> stringResource(R.string.camera_hint, "${wallet.spend.flag} ${wallet.spend.code}")
+                else -> null
+            }
+            if (hint != null) CameraHint(hint)
         }
     }
 
     sheet?.let { label ->
-        if (label.unsure || label.sourceCurrency?.let { it != wallet.spend } == true) {
+        if (label.unsure || label.needsCurrencyChoice || label.sourceCurrency?.let { it != wallet.spend } == true) {
             PhotoPriceReview(label, wallet.spend,
                 onUse = { value, currency ->
                     sheet = null
@@ -779,14 +762,10 @@ private fun CameraContent(
             home = wallet.home,
             isOld = label.isOld,
             quote = quote,
-            selectedId = wallet.pick(null)?.id,
+            selectedId = selectedCard?.id,
             onToCalculator = {
                 sheet = null
                 onToCalculator(listOf(label.value), wallet.spend)
-            },
-            onAdd = {
-                basket = basket + label.value.toPlainString()
-                sheet = null
             },
             onDismiss = { sheet = null },
         )

@@ -3,7 +3,6 @@ package app.dirhamrub.ui.camera
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,13 +11,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +33,7 @@ import app.dirhamrub.ui.main.basisLabel
 import app.dirhamrub.ui.theme.AppTheme
 import java.math.BigDecimal
 
-/** Шторка по тапу на метку: цена, сумма по каждой карте и по ЦБ, «В калькулятор» и «+ к сумме». */
+/** Шторка по тапу на метку: сумма по каждой карте и перенос цены в калькулятор. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PriceSheet(
@@ -49,7 +44,6 @@ fun PriceSheet(
     quote: WalletQuote,
     selectedId: String?,
     onToCalculator: () -> Unit,
-    onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = AppTheme.colors
@@ -128,23 +122,11 @@ fun PriceSheet(
                 }
             }
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onToCalculator,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp),
-                ) { Text(stringResource(R.string.price_sheet_to_calc), style = type.bodyStrong, color = colors.accent) }
-                Button(
-                    onClick = onAdd,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 52.dp),
-                ) { Text(stringResource(R.string.price_sheet_add), style = type.bodyStrong) }
-            }
+            OutlinedButton(
+                onClick = onToCalculator,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text(stringResource(R.string.price_sheet_to_calc), style = type.bodyStrong, color = colors.accent) }
         }
     }
 }

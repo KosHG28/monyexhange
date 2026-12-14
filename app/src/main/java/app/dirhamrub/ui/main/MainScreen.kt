@@ -920,7 +920,7 @@ private fun PayRow(
 
 /** Галочка выбранного способа: кружок цвета суммы с белой «✓». */
 @Composable
-private fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: () -> Float) {
+internal fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: () -> Float) {
     Canvas(Modifier.size(18.dp).graphicsLayer {
         val value = progress()
         scaleX = value
@@ -940,17 +940,17 @@ private fun SelectedMark(color: androidx.compose.ui.graphics.Color, progress: ()
 
 /** Wallet thumbnails keep the same slot before, during and after the onboarding flight. */
 @Composable
-internal fun PayIcon(card: BankCard, shared: Boolean = false, modifier: Modifier = Modifier) {
+internal fun PayIcon(card: BankCard, shared: Boolean = false, modifier: Modifier = Modifier, detailed: Boolean = true) {
     RecompositionProbe("PayIcon")
     val cash = card.kind == CardKind.CASH
     val slot = modifier.size(PAYMENT_THUMBNAIL_WIDTH, PAYMENT_THUMBNAIL_HEIGHT)
     if (cash) {
-        val corner = 3.dp
+        val corner = if (detailed) 3.dp else 4.dp
         Box(slot.then(if (shared) Modifier.tripSharedBounds(TRIP_CARD) else Modifier)
             .clip(RoundedCornerShape(corner))
             .banknoteSurface(banknoteTheme(card.currency), corner, miniature = true),
         ) {
-            Text(
+            if (detailed) Text(
                 card.currency.code,
                 style = AppTheme.type.caption.copy(fontSize = 7.sp, lineHeight = 8.sp, fontWeight = FontWeight.Bold),
                 color = Color.White,
@@ -961,7 +961,7 @@ internal fun PayIcon(card: BankCard, shared: Boolean = false, modifier: Modifier
         return
     }
     val trip = LocalTripSharedTransition.current
-    val corner = if (shared && trip != null && !LocalReduceMotion.current) {
+    val corner = if (!detailed) 4.dp else if (shared && trip != null && !LocalReduceMotion.current) {
         lerp(CARD_RADIUS, CARD_THUMBNAIL_RADIUS, trip.cardProgress.value)
     } else CARD_THUMBNAIL_RADIUS
     val style = CardPalette.style(card).forMaterial(card.material)
@@ -969,7 +969,7 @@ internal fun PayIcon(card: BankCard, shared: Boolean = false, modifier: Modifier
         .clip(RoundedCornerShape(corner))
         .cardMaterial(style, card.material, corner),
     ) {
-        PlasticCardMarks(card, style.ink, Modifier.matchParentSize())
+        if (detailed) PlasticCardMarks(card, style.ink, Modifier.matchParentSize())
     }
 }
 

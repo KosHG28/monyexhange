@@ -591,12 +591,10 @@ fun DirhamApp(
                 },
         ) {
             CameraScreen(
-                // Камера считает тем же способом, что и пересчёт (выбранным или лучшим).
-                wallet = state.wallet.copy(selectedId = state.selectedCard?.id),
-                quote = state.quote,
+                rates = state.cameraQuotes,
                 embedded = state.cameraEmbedded,
                 onEmbeddedChange = vm::setCameraEmbedded,
-                onSelectCard = vm::selectCard,
+                onSelectCard = vm::selectCameraCard,
                 onToCalculator = { items, currency ->
                     sendPrices(items, currency)
                     cameraOpen = false
@@ -728,11 +726,10 @@ fun DirhamApp(
             }
             AdaptiveFrameRate {
                 CameraScreen(
-                    wallet = state.wallet.copy(selectedId = state.selectedCard?.id),
-                    quote = state.quote,
+                    rates = state.cameraQuotes,
                     embedded = state.cameraEmbedded,
                     onEmbeddedChange = vm::setCameraEmbedded,
-                    onSelectCard = vm::selectCard,
+                    onSelectCard = vm::selectCameraCard,
                     onToCalculator = { prices, currency ->
                         if (editing == null) useTilePrices(prices, currency)
                         else when (editorExitCheck[0]?.invoke()) {

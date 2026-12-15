@@ -74,7 +74,9 @@ internal class PriceMotionTracker(private val bufferedFrames: Int = 24) {
         val origin = frames[start]
         val projected = boxes.toMutableMap()
         for (price in pending) {
-            if (prices.none { it.confident && !it.isOld && it.value.compareTo(price.value) == 0 }) continue
+            if (prices.none { it.confident && !it.isOld && it.value.compareTo(price.value) == 0 &&
+                    (it.sourceCurrency == null || price.currency == null || it.sourceCurrency == price.currency)
+                }) continue
             val bounds = price.extent.transformed(origin.fromView)
             val motion = PriceMotion(pendingAt, origin.image, bounds, price.box.transformed(origin.fromView))
             if (!motion.canFollow || replay(motion, start, end) !== frames[end]) continue

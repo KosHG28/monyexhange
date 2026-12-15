@@ -7,7 +7,7 @@
 разделитель тысяч в стране. Сами данные в репозиторий не кладутся — только результат.
 
 Запуск (из корня репозитория):
-    npm pack cldr-core cldr-numbers-full cldr-localenames-full   # в отдельной папке, затем распаковать
+    npm pack cldr-core@48.0.0 cldr-numbers-full@48.0.0 cldr-localenames-full@48.0.0   # в отдельной папке, затем распаковать
     python3 tools/currencies/gen.py <папка, где лежат распакованные cldr-*/package>
 
 Пишет app/src/main/java/app/dirhamrub/domain/wallet/Currency.kt и Countries.kt — их руками не правят.
@@ -61,7 +61,7 @@ JPY MMK""".split())
 # Примерно сколько единиц валюты за 1 доллар — только порядок величины: быстрые суммы, шпаргалка,
 # правдоподобный диапазон цен на ценниках. Точность не важна, важна степень десяти.
 PER_USD = {
-    "AED": 3.67, "AFN": 70, "ALL": 92, "AMD": 390, "ANG": 1.79, "AOA": 910, "ARS": 1300, "AUD": 1.5, "AWG": 1.79,
+    "AED": 3.67, "AFN": 70, "ALL": 92, "AMD": 390, "XCG": 1.79, "AOA": 910, "ARS": 1300, "AUD": 1.5, "AWG": 1.79,
     "AZN": 1.7, "BAM": 1.7, "BBD": 2, "BDT": 120, "BHD": 0.38, "BIF": 2900, "BMD": 1, "BND": 1.3, "BOB": 6.9,
     "BRL": 5.5, "BSD": 1, "BTN": 85, "BWP": 13.5, "BYN": 3.2, "BZD": 2, "CAD": 1.38, "CDF": 2800, "CHF": 0.8,
     "CLP": 950, "CNY": 7.2, "COP": 4000, "CRC": 510, "CUP": 24, "CVE": 95, "CZK": 22, "DJF": 178, "DKK": 6.5,
@@ -144,7 +144,8 @@ for region in sorted(cur_data["region"]):
     name = NAMES.get(region) or (short if short and ("(" in full or len(full) > 24) else full)
     alias = short if name == full else full
     countries.append((region, name, code, CONT[region], alias if alias and alias != name else ""))
-    used.add(code)
+    # Ценник может быть во второй валюте страны, даже когда туристы обычно платят основной.
+    used.update(c for c in codes if c in PER_USD)
 used |= set(KEEP)
 
 
@@ -163,6 +164,8 @@ def main_region(code):
     if code == "EUR":
         return "EU"
     users = [r for r, _, c, _, _ in countries if c == code]
+    if not users:
+        users = [r for r, *_ in countries if code in current(r)]
     if code[:2] in users:
         return code[:2]
     return max(users, key=population) if users else None
@@ -346,6 +349,18 @@ object Countries {
     private val byIso = all.associateBy { it.iso }
 
     fun byIso(iso: String): Country? = byIso[iso]
+
+    /**
+     * Страна для шапки по валюте трат: выбранная в списке стран [chosen], страна сотовой сети [network] (если там
+     * эта валюта), главная страна валюты (её флаг у валюты: дирхам — Марокко, а не Западная Сахара) или единственная.
+     * null — валютой платят во многих странах поровну (евро) и ни одна не выбрана.
+     */
+    fun placeFor(spend: Currency, chosen: String?, network: String?): Country? {
+        fun of(iso: String?) = iso?.uppercase()?.let(::byIso)?.takeIf { it.currency == spend }
+        return of(chosen) ?: of(network) ?: all.filter { it.currency == spend }.let { list ->
+            list.firstOrNull { it.flag == spend.flag } ?: list.singleOrNull()
+        }
+    }
 }
 """)
 print(len(rows), "валют,", len(countries), "стран")

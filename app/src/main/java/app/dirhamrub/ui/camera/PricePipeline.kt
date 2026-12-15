@@ -14,14 +14,13 @@ import app.dirhamrub.domain.price.Box
 import app.dirhamrub.domain.price.LIVE_CONFIRMED_PRICE_HOLD_MS
 import app.dirhamrub.domain.price.OcrBlock
 import app.dirhamrub.domain.price.PriceCandidate
-import app.dirhamrub.domain.price.PriceCurrency
+import app.dirhamrub.domain.price.CameraPriceReader
+import app.dirhamrub.domain.price.CameraQuotes
 import app.dirhamrub.domain.price.PriceFocusPass
-import app.dirhamrub.domain.price.PriceParser
 import app.dirhamrub.domain.price.PriceScanSchedule
 import app.dirhamrub.domain.price.PriceTracker
 import app.dirhamrub.domain.price.TrackedPrice
 import app.dirhamrub.domain.price.orientedWidth
-import app.dirhamrub.domain.price.livePriceBlocks
 import app.dirhamrub.domain.price.priceFocusWindow
 import app.dirhamrub.domain.price.photoPrices
 import app.dirhamrub.domain.wallet.Currency
@@ -34,11 +33,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Конвейер камеры: OCR → [PriceParser] → [PriceTracker] → раскладка меток.
+ * Конвейер камеры: OCR → [CameraPriceReader] → [PriceTracker] → раскладка меток.
  * [onText] вызывается на фоновом executor-е анализатора; [frames] читает Canvas.
  */
 class PricePipeline(private val metrics: LabelMetrics) {
-    private var parser = PriceParser(PriceCurrency.AED)
+    private var parser = CameraPriceReader(Currency.AED)
     private val tracker = PriceTracker(confirmedHoldMs = LIVE_CONFIRMED_PRICE_HOLD_MS)
     private val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = metrics.mainTextPx
@@ -55,7 +54,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     @Volatile private var spend: Currency = Currency.AED
     @Volatile private var home: Currency = Currency.RUB
-    @Volatile private var homePerUnit: BigDecimal? = null
+    @Volatile private var rates: CameraQuotes? = null
     @Volatile private var viewWidth = 0f
     @Volatile private var viewHeight = 0f
     @Volatile private var topInset = 0f
@@ -80,7 +79,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     private var lastTracked: List<TrackedPrice> = emptyList()
     private var photoGeneration = 0L
-    private val snapshotCurrencies = HashMap<Long, Currency?>()
     private var focusId = NO_FOCUS
     private var lastNowMs = 0L
     /** Когда метка впервые показана — для плавного появления. */
@@ -91,18 +89,19 @@ class PricePipeline(private val metrics: LabelMetrics) {
     val frames: StateFlow<LabelFrame> = _frames.asStateFlow()
 
     /** Курс за единицу валюты трат по выбранному способу оплаты или справочному источнику. */
-    fun setRates(spend: Currency, home: Currency, homePerUnit: BigDecimal?) {
+    fun setRates(rates: CameraQuotes) {
         synchronized(this) {
+            val spend = rates.wallet.spend
             if (spend != this.spend) {
                 // Другая валюта трат — другой разбор ценников; старые метки сбрасываем.
-                parser = PriceParser(PriceCurrency.of(spend.code))
+                parser = CameraPriceReader(spend)
                 tracker.clear()
                 shownAt.clear()
                 lastTracked = emptyList()
             }
             this.spend = spend
-            this.home = home
-            this.homePerUnit = homePerUnit
+            this.home = rates.wallet.home
+            this.rates = rates
             publish()
         }
     }
@@ -116,9 +115,9 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     /** Цены, у которых нужны цвета ценника (фоновый поток анализатора). */
     fun sampleTargets(generation: Long): List<SampleTarget> = synchronized(this) {
-        if (!embedded || paused || homePerUnit == null || generation != photoGeneration) return emptyList()
+        if (!embedded || paused || generation != photoGeneration) return emptyList()
         val poses = _frames.value.poses
-        lastTracked.filter { it.confident }.mapNotNull { t ->
+        lastTracked.filter { t -> _frames.value.labels.any { it.id == t.id && it.embedded } }.mapNotNull { t ->
             if (poses.containsKey(t.id) && poses[t.id] == null) return@mapNotNull null
             val e = t.extent
             val target = if (t.angle == 0f) {
@@ -175,7 +174,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
             shownAt.clear()
             colors.clear()
             contents.clear()
-            snapshotCurrencies.clear()
             lastTracked = emptyList()
             focusId = NO_FOCUS
             _frames.value = LabelFrame.EMPTY
@@ -187,13 +185,12 @@ class PricePipeline(private val metrics: LabelMetrics) {
         synchronized(this) {
             if (!paused || photoGeneration != generation) return
             lastNowMs = at
-            snapshotCurrencies.clear()
             lastTracked = results.mapIndexed { i, match ->
                 val price = match.candidate
                 val id = -1L - i
-                snapshotCurrencies[id] = match.currency.takeUnless { match.needsCurrencyChoice }
                 TrackedPrice(id, price.value, price.box, price.score, price.hasCurrency, price.isOld, 1f,
-                    !match.needsReview, price.extent, price.angle, price.height)
+                    price.hasCurrency && !match.needsCurrencyChoice, price.extent, price.angle, price.height,
+                    sourceCurrency = price.sourceCurrency, needsCurrencyChoice = match.needsCurrencyChoice)
             }
             publish()
         }
@@ -201,7 +198,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
 
     fun isLive(generation: Long): Boolean = synchronized(this) { !paused && generation == photoGeneration }
 
-    internal fun tracksMotion(): Boolean = homePerUnit != null
+    internal fun tracksMotion(): Boolean = rates != null
 
     internal fun spendCurrency(): Currency = spend
 
@@ -288,7 +285,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
     }
 
-    internal data class Detection(val parser: PriceParser, val prices: List<PriceCandidate>)
+    internal data class Detection(val parser: CameraPriceReader, val prices: List<PriceCandidate>)
 
     internal fun detect(blocks: List<OcrBlock>, generation: Long): Detection? {
         val (activeParser, spend) = synchronized(this) {
@@ -299,7 +296,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
         val width = viewWidth
         val height = viewHeight
         val bounds = if (width > 0f && height > 0f) Box(0f, 0f, width, height) else null
-        val prices = activeParser.parse(livePriceBlocks(blocks, spend), bounds)
+        val prices = activeParser.read(blocks, bounds)
         val viewport = visibleRegion()
         return Detection(activeParser, prices.filter {
             (spend != Currency.MAD || it.confident) && viewport?.contains(it.box.centerX, it.box.centerY) != false
@@ -336,7 +333,6 @@ class PricePipeline(private val metrics: LabelMetrics) {
         }
         val home = home
         val spend = spend
-        val rate = homePerUnit
         val m = metrics
         val alive = lastTracked.mapTo(HashSet()) { it.id }
         shownAt.keys.retainAll(alive)
@@ -377,10 +373,10 @@ class PricePipeline(private val metrics: LabelMetrics) {
         for (t in order) {
             if (labels.size >= limit) break
             val focused = t.id == focusId
-            val needsCurrency = snapshotCurrencies.containsKey(t.id) && snapshotCurrencies[t.id] == null
-            val printed = snapshotCurrencies[t.id] ?: spend
-            val canQuote = !needsCurrency && printed == spend && (!paused || t.confident)
-            val rowRate = rate.takeIf { canQuote }
+            val needsCurrency = t.needsCurrencyChoice
+            val printed = t.sourceCurrency ?: spend
+            val canQuote = !needsCurrency && (!paused || t.confident)
+            val rowRate = if (canQuote) rates?.get(printed)?.homePerUnit else null
             val cached = contents[t.id]
             val content = if (cached != null && cached.value == t.value && cached.currency == printed &&
                 cached.home == home && cached.rate == rowRate) cached else {
@@ -395,8 +391,8 @@ class PricePipeline(private val metrics: LabelMetrics) {
             val amount = content.amount
             val text = when {
                 t.isOld -> "было $amount"
-                !t.confident -> "$amount?"
-                focused -> "≈ $amount"
+                !t.confident || needsCurrency -> "$amount?"
+                focused && homeAmount != null -> "≈ $amount"
                 else -> amount
             }
             // Оверлей рисует появление плашки или акцентов вписанной суммы от [first].
@@ -455,12 +451,12 @@ class PricePipeline(private val metrics: LabelMetrics) {
                 textY = pill.top + padY - fm.ascent,
                 shownAt = first,
                 homeAmount = homeAmount,
-                sourceCurrency = snapshotCurrencies[t.id],
+                sourceCurrency = t.sourceCurrency,
                 needsCurrencyChoice = needsCurrency,
             )
         }
         val poses = when {
-            paused || labels.none { !it.unsure && it.homeAmount != null } -> emptyMap()
+            paused || labels.none { !it.unsure } -> emptyMap()
             motion == null -> _frames.value.poses
             else -> motion(labels, lastTracked.filter { it.observed }.mapTo(HashSet()) { it.id })
         }
@@ -577,6 +573,7 @@ class PricePipeline(private val metrics: LabelMetrics) {
             pivotY = py,
             shownAt = shownAt,
             homeAmount = homeAmount,
+            sourceCurrency = t.sourceCurrency,
         )
     }
 

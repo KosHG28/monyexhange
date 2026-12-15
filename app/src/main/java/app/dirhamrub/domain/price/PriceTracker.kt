@@ -1,5 +1,6 @@
 package app.dirhamrub.domain.price
 
+import app.dirhamrub.domain.wallet.Currency
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -23,6 +24,8 @@ data class TrackedPrice(
     val height: Float = box.height,
     /** This OCR frame measured new geometry. A matching crop only confirms the amount. */
     val observed: Boolean = true,
+    val sourceCurrency: Currency? = null,
+    val needsCurrencyChoice: Boolean = false,
 )
 
 /**
@@ -64,10 +67,19 @@ class PriceTracker(
         var isOld: Boolean,
         var confident: Boolean,
         var completeSplit: Boolean,
+        var sourceCurrency: Currency?,
+        val needsCurrencyChoice: Boolean,
         var history: Int,
         var lastSeenMs: Long,
         var shown: Boolean = false,
     ) {
+        // A close-up can omit the marker. It may confirm a known amount but cannot relabel it.
+        fun accepts(c: PriceCandidate): Boolean {
+            if (!c.hasCurrency && !c.needsCurrencyChoice && hasCurrency) return value.compareTo(c.value) == 0
+            return needsCurrencyChoice == c.needsCurrencyChoice &&
+                (sourceCurrency == c.sourceCurrency || !hasCurrency && !shown)
+        }
+
         var pendingValue: BigDecimal? = null
         var pendingAt = 0L
         var lastPrintMs = lastSeenMs
@@ -89,13 +101,15 @@ class PriceTracker(
     }
 
     /** Первая находка ещё не видна. Её координаты нужны для сопоставления со вторым кадром OCR. */
-    internal data class Pending(val id: Long, val value: BigDecimal, val box: Box, val extent: Box)
+    internal data class Pending(
+        val id: Long, val value: BigDecimal, val box: Box, val extent: Box, val currency: Currency?,
+    )
 
     internal fun pending(): List<Pending> = tracks.asSequence()
         .filter { !it.shown && it.confident && !it.isOld && it.history and 1 == 1 }
         .sortedByDescending { it.score }
         .take(maxLabels)
-        .map { Pending(it.id, it.value, it.box, it.extent) }
+        .map { Pending(it.id, it.value, it.box, it.extent, it.sourceCurrency) }
         .toList()
 
     internal fun needsVerification(id: Long): Boolean =
@@ -143,7 +157,7 @@ class PriceTracker(
         val measured = HashSet<Track>()
         for (c in candidates.sortedByDescending { it.score }) {
             val printed = if (alignToPrint && c.confident && !c.isOld) {
-                scanned.filter { it.shown && it.confident && !it.isOld && it !in matched }
+                scanned.filter { it.shown && it.confident && !it.isOld && it !in matched && it.accepts(c) }
                     .maxByOrNull { (trackedBoxes[it.id] ?: it.box).iou(c.box) }
                     ?.takeIf { (trackedBoxes[it.id] ?: it.box).iou(c.box) >= PRINT_OVERLAP }
             } else null
@@ -160,6 +174,7 @@ class PriceTracker(
                     height = c.height,
                     score = c.score, hasCurrency = c.hasCurrency, isOld = c.isOld, confident = c.confident,
                     completeSplit = c.splitPrice != null,
+                    sourceCurrency = c.sourceCurrency, needsCurrencyChoice = c.needsCurrencyChoice,
                     history = 1, lastSeenMs = nowMs,
                 )
                 tracks += t
@@ -206,6 +221,7 @@ class PriceTracker(
                 track.angle += placement * (c.angle - track.angle)
                 track.height += placement * (c.height - track.height)
                 track.score += smoothing * (c.score - track.score)
+                if (c.sourceCurrency != null) track.sourceCurrency = c.sourceCurrency
                 track.hasCurrency = track.hasCurrency || c.hasCurrency
                 track.isOld = c.isOld
                 track.confident = track.confident || c.confident
@@ -224,6 +240,16 @@ class PriceTracker(
             if (!t.shown && Integer.bitCount(t.history) >= minHits) t.shown = true
             val shouldRemove = if (t.shown) expired(t, nowMs) else t.history == 0
             if (shouldRemove) it.remove()
+        }
+
+        // The old anchor will disappear as soon as its replacement is rendered. Retire the
+        // old currency now so it cannot reappear at its original, pre-pan coordinates.
+        if (verificationId == null) tracks.removeAll { old ->
+            old !in matched && measured.any { fresh ->
+                fresh.shown && fresh.hasCurrency && fresh.isOld == old.isOld &&
+                    (fresh.sourceCurrency != old.sourceCurrency || fresh.needsCurrencyChoice != old.needsCurrencyChoice) &&
+                    samePlace(trackedBoxes[old.id] ?: old.box, fresh.box)
+            }
         }
 
         val visible = ArrayList<Track>()
@@ -251,7 +277,8 @@ class PriceTracker(
             .take(maxLabels)
             .map { t ->
                 TrackedPrice(t.id, t.value, t.box, t.score, t.hasCurrency, t.isOld, alpha(t, nowMs),
-                    t.confident, t.extent, t.angle, t.height, observed = t in measured)
+                    t.confident, t.extent, t.angle, t.height, observed = t in measured,
+                    sourceCurrency = t.sourceCurrency, needsCurrencyChoice = t.needsCurrencyChoice)
             }
     }
 
@@ -272,7 +299,7 @@ class PriceTracker(
     ): Track? {
         if (!candidate.confident || detections.count { it.value.compareTo(candidate.value) == 0 } != 1) return null
         val previous = eligible.singleOrNull {
-            it.shown && it.confident && it.isOld == candidate.isOld && it.value.compareTo(candidate.value) == 0
+            it.shown && it.confident && it.accepts(candidate) && it.isOld == candidate.isOld && it.value.compareTo(candidate.value) == 0
         } ?: return null
         // A live survey can take longer than the ordinary short hold. Reuse an unambiguous
         // nearby label, unless the original print is still independently visible.
@@ -305,7 +332,7 @@ class PriceTracker(
         var best: Track? = null
         var bestDistance = Float.MAX_VALUE
         for (t in candidates) {
-            if (t in taken || t.value.compareTo(c.value) != 0) continue
+            if (t in taken || !t.accepts(c) || t.value.compareTo(c.value) != 0) continue
             val box = trackedBoxes[t.id] ?: t.box
             val distance = box.centerDistance(c.box)
             val near = distance <= NEAR_FACTOR * maxOf(box.height, c.box.height)

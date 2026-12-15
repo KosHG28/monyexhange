@@ -120,7 +120,11 @@ internal fun FocusCard(
         }
         val total = buildAnnotatedString {
             if (amount == null) {
-                append("—")
+                append(when {
+                    info.needsCurrencyChoice -> stringResource(R.string.editor_pick_currency)
+                    info.unsure -> stringResource(R.string.camera_review_price)
+                    else -> stringResource(R.string.empty_currency_title, spend.code)
+                })
             } else {
                 val symbol = SpanStyle(color = quiet, fontSize = 0.78.em)
                 if (approximate) withStyle(symbol) { append("≈ ") }

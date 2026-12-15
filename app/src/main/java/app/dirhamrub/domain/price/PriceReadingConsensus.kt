@@ -7,6 +7,7 @@ internal class PriceReadingConsensus {
     private data class Reading(val primary: PriceCandidate, val amount: BigDecimal, val atMs: Long) {
         fun matches(candidate: PriceCandidate, nowMs: Long): Boolean =
             nowMs - atMs in 0L..MAX_AGE_MS && candidate.confident && !candidate.isOld &&
+                primary.sourceCurrency == candidate.sourceCurrency && primary.needsCurrencyChoice == candidate.needsCurrencyChoice &&
                 primary.box.iou(candidate.box) >= MIN_OVERLAP && sameAmountRegion(candidate)
 
         private fun sameAmountRegion(candidate: PriceCandidate): Boolean {

@@ -125,6 +125,7 @@ enum class Currency(
     NPR("NPR", "Непальская рупия", "Непальская рупия", "🇳🇵", 2, 2, false, NumberStyle.INDIAN),
     NZD("NZ\$", "Новозеландский доллар", "Новозеландский доллар", "🇳🇿", 2, 0, true, NumberStyle.COMMA),
     OMR("OMR", "Оманский риал", "Оманский риал", "🇴🇲", 3, 0, true, NumberStyle.COMMA),
+    PAB("PAB", "Панамский бальбоа", "Панамский бальбоа", "🇵🇦", 2, 0, false, NumberStyle.COMMA),
     PEN("PEN", "Перуанский соль", "Перуанский соль", "🇵🇪", 2, 0, false, NumberStyle.COMMA),
     PGK("PGK", "Кина Папуа – Новой Гвинеи", "Кина Папуа – Новой Гвинеи", "🇵🇬", 2, 0, false, NumberStyle.COMMA),
     PHP("₱", "Филиппинский песо", "Филиппинский песо", "🇵🇭", 2, 1, false, NumberStyle.COMMA),
@@ -164,11 +165,13 @@ enum class Currency(
     WST("WST", "Самоанская тала", "Самоанская тала", "🇼🇸", 2, 0, false, NumberStyle.COMMA),
     XAF("FCFA", "Франк КФА BEAC", "Франк КФА BEAC", "🇨🇲", 0, 2, false, NumberStyle.SPACE),
     XCD("EC\$", "Восточно-карибский доллар", "Восточно-карибский доллар", "🇱🇨", 2, 0, false, NumberStyle.COMMA),
+    XCG("Cg", "Карибский гульден", "Карибский гульден", "🇨🇼", 2, 0, false, NumberStyle.DOT),
     XOF("F CFA", "Франк КФА ВСЕАО", "Франк КФА ВСЕАО", "🇨🇮", 0, 2, false, NumberStyle.SPACE),
     XPF("CFPF", "Французский тихоокеанский франк", "Французский тихоокеанский франк", "🇳🇨", 0, 2, false, NumberStyle.SPACE),
     YER("YER", "Йеменский риал", "Йеменский риал", "🇾🇪", 0, 2, false, NumberStyle.COMMA),
     ZAR("R", "Южноафриканский рэнд", "Южноафриканский рэнд", "🇿🇦", 2, 1, true, NumberStyle.COMMA),
-    ZMW("ZK", "Замбийская квача", "Замбийская квача", "🇿🇲", 2, 1, false, NumberStyle.COMMA);
+    ZMW("ZK", "Замбийская квача", "Замбийская квача", "🇿🇲", 2, 1, false, NumberStyle.COMMA),
+    ZWG("ZWG", "Зимбабвийский золотой", "Зимбабвийский золотой", "🇿🇼", 2, 1, false, NumberStyle.COMMA);
 
     val code: String get() = name
 

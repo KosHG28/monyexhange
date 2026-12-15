@@ -2,7 +2,6 @@ package app.dirhamrub.domain.price
 
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.NumberStyle
-import app.dirhamrub.domain.normalizeOcrNumbers
 import java.math.BigDecimal
 import kotlin.math.max
 
@@ -27,6 +26,9 @@ data class PriceCandidate(
     val height: Float = box.height,
     /** Whole units and decimals occupy different rows of the price tag. */
     val splitPrice: SplitPrice? = null,
+    /** null means the line has no explicit denomination. A crop can omit the marker. */
+    val sourceCurrency: Currency? = null,
+    val needsCurrencyChoice: Boolean = false,
 )
 
 /**
@@ -53,8 +55,11 @@ class PriceCurrency(
         val f = "\\d{1,$decimals}"
         val alternatives = buildList {
             add("\\d{1,3}(?:[\\u00A0\\u202F\\u2009\\u2007]\\d{3})+(?:[.,]$f)?")
-            // У трёхзначных динаров цены маленькие, а «1,250» и «1.250» — это 1,25: разрядов не ищем.
-            if (decimals < 3) {
+            // A single separator in "1.250 KWD" means fils. Both separators identify a grouped price.
+            if (decimals == 3) {
+                add("\\d{1,3}(?:,\\d{3})+\\.$f")
+                add("\\d{1,3}(?:\\.\\d{3})+,$f")
+            } else {
                 if (indian) add("\\d{1,2}(?:,\\d{2})+,\\d{3}(?:\\.$f)?")
                 if (dotThousands) add("\\d{1,3}(?:\\.\\d{3})+(?:,$f)?")
                 add("\\d{1,3}(?:,\\d{3})+(?:\\.$f)?")
@@ -68,11 +73,8 @@ class PriceCurrency(
     internal val fraction: Regex = Regex("[.,]\\d{1,$decimals}$")
 
     companion object {
-        private fun words(vararg w: String) = "(?<![A-Za-z])(?:${w.joinToString("|")})(?![A-Za-z])\\.?"
-        private fun currency(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
-
         val AED = PriceCurrency(
-            currency(words("AED", "DHS", "DH", "DIRHAMS?") + "|د\\.?\\s?إ|درهم"),
+            priceMarkerPattern(Currency.AED),
             BigDecimal("0.5"), BigDecimal("100000"),
         )
 
@@ -81,73 +83,49 @@ class PriceCurrency(
          * а кириллическое «ТГ» — как «TF» или «Tr».
          */
         val KZT = PriceCurrency(
-            currency(words("KZT", "TENGE", "TG", "TF", "TR", "T") + "|₸|(?<![А-Яа-я])(?:тг|тенге)(?![А-Яа-я])\\.?"),
+            priceMarkerPattern(Currency.KZT),
             BigDecimal("10"), BigDecimal("10000000"), longRunDigits = 9,
         )
 
         val TRY = PriceCurrency(
-            currency(words("TL", "TRY", "YTL") + "|₺"),
+            priceMarkerPattern(Currency.TRY),
             BigDecimal("1"), BigDecimal("1000000"), dotThousands = true,
         )
 
         val THB = PriceCurrency(
-            currency(words("THB", "BAHT", "BHT") + "|฿|บาท"),
+            priceMarkerPattern(Currency.THB),
             BigDecimal("1"), BigDecimal("1000000"),
         )
 
         val USD = PriceCurrency(
-            currency(words("USD", "US") + "|\\$"),
+            priceMarkerPattern(Currency.USD),
             BigDecimal("0.1"), BigDecimal("100000"),
         )
 
         val EUR = PriceCurrency(
-            currency(words("EUR", "EURO") + "|€"),
+            priceMarkerPattern(Currency.EUR),
             BigDecimal("0.1"), BigDecimal("100000"), dotThousands = true,
         )
 
         val CNY = PriceCurrency(
-            currency(words("CNY", "RMB", "YUAN") + "|[¥￥元]"),
+            priceMarkerPattern(Currency.CNY),
             BigDecimal("0.5"), BigDecimal("1000000"),
         )
 
         val GEL = PriceCurrency(
-            currency(words("GEL", "LARI") + "|₾|ლ"),
+            priceMarkerPattern(Currency.GEL),
             BigDecimal("0.1"), BigDecimal("100000"),
         )
 
         val AMD = PriceCurrency(
-            currency(words("AMD", "DRAM") + "|֏|դր\\.?"),
+            priceMarkerPattern(Currency.AMD),
             BigDecimal("10"), BigDecimal("10000000"), longRunDigits = 9,
         )
 
         /** Донг: «45.000đ», «45,000 VND»; одиночная d/đ сразу после числа — тоже донг. */
         val VND = PriceCurrency(
-            currency(words("VND", "VNĐ", "DONG") + "|₫|(?<![A-Za-z])[đd](?![A-Za-z])"),
+            priceMarkerPattern(Currency.VND),
             BigDecimal("1000"), BigDecimal("100000000"), dotThousands = true, longRunDigits = 10, raisedCents = false,
-        )
-
-        /**
-         * Местные подписи валют на ценниках — сверх кода и знака из справочника. Латиница — словом
-         * (без учёта регистра), остальное — как есть.
-         */
-        private val LOCAL: Map<String, List<String>> = mapOf(
-            "IDR" to listOf("RP"), "INR" to listOf("RS", "₹"), "LKR" to listOf("RS", "SLRS"), "PKR" to listOf("RS"),
-            "NPR" to listOf("RS", "NRS"), "MUR" to listOf("RS"), "SCR" to listOf("SR"), "MVR" to listOf("RF", "MRF"),
-            "MYR" to listOf("RM"), "PHP" to listOf("₱"), "MXN" to listOf("MN", "$"), "MAD" to listOf("DH", "DHS", "DIRHAMS?"),
-            "EGP" to listOf("LE", "L\\.E", "E£", "£E"), "JPY" to listOf("YEN", "¥", "￥", "円"), "KRW" to listOf("WON", "₩", "원"),
-            "GBP" to listOf("£"), "CHF" to listOf("FR"), "CZK" to listOf("KČ", "KC"), "PLN" to listOf("ZŁ", "ZL"),
-            "HUF" to listOf("FT"), "SEK" to listOf("KR"), "NOK" to listOf("KR"), "DKK" to listOf("KR"), "ISK" to listOf("KR"),
-            "RSD" to listOf("DIN", "дин"), "BAM" to listOf("KM"), "MKD" to listOf("DEN", "ден"), "ALL" to listOf("LEK"),
-            "TND" to listOf("DT"), "JOD" to listOf("JD"), "ILS" to listOf("NIS", "₪"), "SAR" to listOf("SR"),
-            "QAR" to listOf("QR"), "OMR" to listOf("RO"), "KWD" to listOf("KD"), "BHD" to listOf("BD"),
-            "HKD" to listOf("HK$", "$"), "SGD" to listOf("S$", "$"), "TWD" to listOf("NT$", "NT"), "AUD" to listOf("A$", "$"),
-            "NZD" to listOf("NZ$", "$"), "CAD" to listOf("C$", "CA$", "$"), "BRL" to listOf("R$"), "ARS" to listOf("$"),
-            "CLP" to listOf("$"), "COP" to listOf("$"), "PEN" to listOf("S/"), "KHR" to listOf("៛", "RIELS?"),
-            "LAK" to listOf("₭", "KIP"), "MMK" to listOf("KS", "KYATS?"), "MNT" to listOf("₮"), "AZN" to listOf("₼", "MAN"),
-            "TJS" to listOf("SM", "смн"), "TMT" to listOf("MANAT"), "UAH" to listOf("₴", "грн"), "MDL" to listOf("LEI"),
-            "RON" to listOf("LEI"), "TZS" to listOf("TSH"), "KES" to listOf("KSH"), "ZAR" to listOf("R"),
-            "DOP" to listOf("RD$", "$"), "CUP" to listOf("$"), "NGN" to listOf("₦"), "GHS" to listOf("GH₵", "₵"),
-            "LBP" to listOf("LL", "L\\.L"), "BDT" to listOf("TK", "৳"), "IRR" to listOf("RIALS?", "﷼"),
         )
 
         /**
@@ -155,19 +133,10 @@ class PriceCurrency(
          * как пишут в стране; диапазон цен и длина «не цены» (телефона, кода) — от размера валюты.
          */
         fun generic(c: Currency): PriceCurrency {
-            val marks = (listOf(c.code, c.symbol) + LOCAL[c.code].orEmpty()).distinct()
-            val latin = marks.filter { m -> m.all { it in 'A'..'Z' || it in 'a'..'z' || it == '?' || it == '\\' || it == '.' || it == 'Č' || it == 'Ł' } }
-            val cyrillic = marks.filter { m -> m.all { it in 'а'..'я' || it in 'А'..'Я' } }
-            val other = marks - latin.toSet() - cyrillic.toSet()
-            val parts = buildList {
-                if (latin.isNotEmpty()) add(words(*latin.toTypedArray()))
-                if (cyrillic.isNotEmpty()) add("(?<![А-Яа-я])(?:${cyrillic.joinToString("|")})(?![А-Яа-я])\\.?")
-                other.forEach { add(Regex.escape(it)) }
-            }
             val unit = BigDecimal.TEN.pow(c.magnitude)
             return PriceCurrency(
-                currency(parts.joinToString("|")),
-                min = unit.divide(BigDecimal.TEN),
+                priceMarkerPattern(c),
+                min = if (c.digits == 3) BigDecimal("0.001") else unit.divide(BigDecimal.TEN),
                 max = unit.multiply(BigDecimal(100_000)),
                 dotThousands = c.style == NumberStyle.DOT,
                 longRunDigits = maxOf(7, c.magnitude + 6),
@@ -300,6 +269,8 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
             sb.append(w.text)
         }
         val text = sb.toString()
+        // OCR can join several size columns into “MM40 MMM” even when the price is out of frame.
+        if (SIZE_ROW.matches(text)) return
 
         val masked = BooleanArray(text.length)
         fun mask(regex: Regex, predicate: (MatchResult) -> Boolean = { true }) {
@@ -313,7 +284,11 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
         val currencies = currency.pattern.findAll(text).map { it.range }.toList()
         val priceTags = PRICE_STATUS.findAll(text).toList()
-        val numbers = currency.number.findAll(text).toList()
+        // A trailing abbreviation point in "Fr.12.50" or "B/.12.50" is not a decimal separator.
+        val numericText = if (currencies.any { text[it.last] == '.' }) StringBuilder(text).apply {
+            for (c in currencies) if (text[c.last] == '.') set(c.last, ' ')
+        } else text
+        val numbers = currency.number.findAll(numericText).toList()
         val previousTag = prevLine?.text?.takeIf { NUMBER.find(it) == null }?.let { PRICE_STATUS.find(it) }
 
         for (m in numbers) {
@@ -325,7 +300,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
             val numberText = m.value
             val after = text.substring(m.range.last + 1)
             val before = text.substring(0, m.range.first)
-            if (UNIT_AFTER.containsMatchIn(after)) continue
+            if (UNIT_AFTER.containsMatchIn(after) && !currencyMarkerOverridesUnit(after)) continue
             if (BAD_BEFORE.containsMatchIn(before)) continue
             val value = parseNumber(numberText) ?: continue
             if (value < currency.min || value > currency.max) continue
@@ -362,10 +337,19 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         }
     }
 
+    // Exact casing distinguishes currency codes on tags from units like "500 kgs" or "6 ft".
+    private fun currencyMarkerOverridesUnit(after: String): Boolean =
+        currency.pattern.find(after.trimStart())?.let {
+            it.range.first == 0 && it.value.trimEnd('.') in CURRENCY_UNITS
+        } == true
+
     /** «1,299.00» → 1299.00, «49,95» → 49.95, «379» → 379; при [PriceCurrency.dotThousands] «1.299,90» → 1299.90. */
     private fun parseNumber(text: String): BigDecimal? {
         val normalized = when {
             text.any { it in OCR_GROUP_SPACES } -> text.filterNot { it in OCR_GROUP_SPACES }.replace(',', '.')
+            currency.decimals == 3 && ',' in text && '.' in text ->
+                if (text.lastIndexOf('.') > text.lastIndexOf(',')) text.replace(",", "")
+                else text.replace(".", "").replace(',', '.')
             currency.decimals == 3 -> text.replace(',', '.')
             currency.dotThousands && DOT_THOUSANDS.matches(text) -> text.replace(".", "").replace(',', '.')
             THOUSANDS.matches(text) -> text.replace(",", "")
@@ -378,7 +362,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
 
     /** A second recognizer reads the cropped amount without the currency or surrounding words. */
     internal fun readCroppedAmount(text: String): BigDecimal? {
-        val number = text.trim().normalizeOcrNumbers().replace(' ', '\u00A0')
+        val number = text.trim().normalizePriceText().replace(' ', '\u00A0')
         if (!currency.number.matches(number) || number.count(Char::isDigit) >= currency.longRunDigits) return null
         return parseNumber(number)?.takeIf { it in currency.min..currency.max }
     }
@@ -409,7 +393,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
     /** Склеивает соседние слова одной строки, если это части одного числа. */
     private fun glueFragments(words: List<OcrWord>): List<OcrWord> {
         fun normalize(word: OcrWord): OcrWord {
-            val text = word.text.normalizeOcrNumbers()
+            val text = word.text.normalizePriceText()
             return if (text === word.text) word else word.copy(text = text)
         }
         if (words.size < 2) {
@@ -569,6 +553,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
             RegexOption.IGNORE_CASE,
         )
 
+        private val SIZE_ROW = Regex("""\s*(?:[XSML]\s*){1,6}\d{2,3}(?:\s*[XSML]){2,6}\s*""", RegexOption.IGNORE_CASE)
         private val DATE = Regex("""\d{1,4}[./-]\d{1,2}[./-]\d{1,4}""")
         /** Дроби и артикулы через слеш целиком: «1/2», «9598/202/251» (раньше «251» в конце оставался числом). */
         private val SLASHED = Regex("""\d+(?:\s?/\s?\d+)+""")
@@ -576,6 +561,7 @@ class PriceParser(private val currency: PriceCurrency = PriceCurrency.AED) {
         private val DIGIT_RUN = Regex("""\+?\d(?:[ \-()]?\d)+""")
         private val PHONE_PREFIX = Regex("""\+\s?971[\d \-()]*""")
 
+        private val CURRENCY_UNITS = setOf("KGS", "Ft", "FT")
         private val UNIT_AFTER = Regex(
             """^\s?(?:[%٪]|(?:мл|л|г|гр|кг|мг|см|мм|м|шт|ml|cl|l|ltr|ltrs|litre|litres|liter|liters|g|gm|gms|gr|grams?|kg|kgs|mg|cm|mm|m|pcs|pc|pieces?|oz|lb|lbs|x|mah|gb|tb|mb|w|v|in|inch|ft|pack|pk|ct|cal|kcal|sachets?|tabs?|caps?)(?!\p{L}))""",
             RegexOption.IGNORE_CASE,

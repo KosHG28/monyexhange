@@ -16,7 +16,7 @@ class MoroccanPriceTagsTest {
     @Test
     fun `a supermarket label keeps the centimes with the dirhams across OCR blocks`() {
         val blocks = tag("28", "95") + block(word("500g", 160f, 90f, 39f, 13f))
-        val live = parser.parse(livePriceBlocks(blocks, Currency.MAD)).single()
+        val live = CameraPriceReader(Currency.MAD).read(blocks).single()
         val photo = photoPrices(blocks, Currency.MAD, null).single()
 
         assertEquals(BigDecimal("28.95"), live.value)

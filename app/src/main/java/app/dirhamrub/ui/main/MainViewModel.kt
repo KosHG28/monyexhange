@@ -42,6 +42,7 @@ import app.dirhamrub.domain.wallet.CountryGuides
 import app.dirhamrub.domain.wallet.Currency
 import app.dirhamrub.domain.wallet.InputSnapshot
 import app.dirhamrub.domain.wallet.OfficialRates
+import app.dirhamrub.domain.price.CameraQuotes
 import app.dirhamrub.domain.wallet.QuoteCache
 import app.dirhamrub.domain.wallet.RateEngine
 import app.dirhamrub.domain.wallet.ReceiptAge
@@ -136,6 +137,7 @@ data class MainUiState(
     val ratesRefreshing: Boolean get() = ratesLoading || unionPayLoading || archiveLoading
 
     val quote: WalletQuote by lazy { pricing.quote(wallet, reference, unionPay, ratesHistory) }
+    val cameraQuotes: CameraQuotes by lazy { CameraQuotes(wallet, reference, unionPay, ratesHistory, pricing) }
     /** Чем считаем: выбранный вручную способ, а без ручного выбора — самый выгодный ([Wallet.pick]). */
     val selectedCard: BankCard? by lazy { wallet.pick(quote.best?.card?.id) }
     val selectedQuote: CardQuote? by lazy { quote.of(selectedCard?.id) }
@@ -343,6 +345,11 @@ class MainViewModel(
     /** Коснулись плитки способа: выбрать его; лучший — снова автовыбор ([Wallet.choose]). */
     fun selectCard(id: String) = _state.update { s ->
         val next = s.wallet.choose(id, s.quote.best?.card?.id)
+        if (next == s.wallet) s else s.copy(wallet = next).resolvePendingConversion()
+    }
+
+    fun selectCameraCard(id: String, bestId: String?) = _state.update { s ->
+        val next = s.wallet.choose(id, bestId)
         if (next == s.wallet) s else s.copy(wallet = next).resolvePendingConversion()
     }
 

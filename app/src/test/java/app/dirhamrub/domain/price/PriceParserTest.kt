@@ -523,10 +523,11 @@ class PriceParserTest {
         val output = photoPrices(listOf(OcrBlock(listOf(line("12,50")))), app.dirhamrub.domain.wallet.Currency.AED, null)
         assertTrue(output.single().needsReview)
     }
-    @Test fun `live mode ignores explicit foreign prices and a Japanese yen sign uses JPY in photo mode`() {
+    @Test fun `live mode reads foreign prices and a Japanese yen sign uses JPY in photo mode`() {
         val foreign = OcrBlock(listOf(line("19.99", "USD"), line("20", "AED", y = 180f)))
-        val live = parser.parse(livePriceBlocks(listOf(foreign), Currency.AED))
-        assertEquals(listOf(BigDecimal("20")), live.map { it.value })
+        val live = CameraPriceReader(Currency.AED).read(listOf(foreign))
+        assertEquals(mapOf(Currency.USD to BigDecimal("19.99"), Currency.AED to BigDecimal("20")),
+            live.associate { it.sourceCurrency to it.value })
         val japanese = OcrBlock(listOf(line("¥500")))
         val frozen = photoPrices(listOf(japanese), Currency.JPY, null).single()
         assertEquals(Currency.JPY, frozen.currency)
@@ -544,7 +545,7 @@ class PriceParserTest {
             OcrLine(listOf(OcrWord("USD", Box(50f, 50f, 85f, 75f)))),
             OcrLine(listOf(OcrWord("19.99", Box(50f, 82f, 125f, 110f)))),
         ))
-        assertTrue(parser.parse(livePriceBlocks(listOf(block), Currency.AED)).isEmpty())
+        assertEquals(Currency.USD, CameraPriceReader(Currency.AED).read(listOf(block)).single().sourceCurrency)
         val price = photoPrices(listOf(block), Currency.AED, null).single()
         assertEquals(Currency.USD, price.currency)
         assertEquals(BigDecimal("19.99"), price.candidate.value)

@@ -106,8 +106,7 @@ import app.dirhamrub.ui.theme.rememberHaptics
 import app.dirhamrub.R
 import app.dirhamrub.data.MlKitStartup
 import app.dirhamrub.domain.Numbers
-import app.dirhamrub.domain.wallet.Wallet
-import app.dirhamrub.domain.wallet.WalletQuote
+import app.dirhamrub.domain.price.CameraQuotes
 import app.dirhamrub.ui.theme.AppTheme
 import app.dirhamrub.ui.theme.LocalReduceMotion
 import com.google.mlkit.vision.text.TextRecognition
@@ -195,22 +194,21 @@ internal val ZOOM_PRESETS = listOf(1f, 2f, 4f)
 /**
  * AR-камера ценников: живое превью, поверх каждой найденной цены — сумма в итоговой валюте
  * по выбранной карте и по курсу ЦБ.
- * [onToCalculator] получает цены в валюте трат (одну или отмеченные) и возвращает в калькулятор.
+ * [onToCalculator] передаёт распознанную сумму и её валюту в калькулятор.
  */
 @Composable
 fun CameraScreen(
-    wallet: Wallet,
-    quote: WalletQuote,
+    rates: CameraQuotes,
     embedded: Boolean,
     onEmbeddedChange: (Boolean) -> Unit,
-    onSelectCard: (String) -> Unit,
+    onSelectCard: (String, String?) -> Unit,
     onToCalculator: (List<BigDecimal>, Currency) -> Unit,
     onBack: () -> Unit,
     /** Переключиться на режим «Обменник» (табло); null — переключателя нет. */
 ) {
     LightSystemBars()
     CameraPermissionGate(onBack = onBack) {
-        CameraContent(wallet, quote, embedded, onEmbeddedChange, onSelectCard, onToCalculator, onBack)
+        CameraContent(rates, embedded, onEmbeddedChange, onSelectCard, onToCalculator, onBack)
     }
 }
 
@@ -234,11 +232,10 @@ private fun LightSystemBars() {
 
 @Composable
 private fun CameraContent(
-    wallet: Wallet,
-    quote: WalletQuote,
+    rates: CameraQuotes,
     embedded: Boolean,
     onEmbeddedChange: (Boolean) -> Unit,
-    onSelectCard: (String) -> Unit,
+    onSelectCard: (String, String?) -> Unit,
     onToCalculator: (List<BigDecimal>, Currency) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -285,14 +282,9 @@ private fun CameraContent(
     DisposableEffect(pipeline) {
         onDispose { pipeline.setPaused(true) }
     }
-    val selectedCard = wallet.pick(null)
-    val selectedQuote = quote.of(selectedCard?.id)
-    val homePerUnit = selectedQuote?.homePerUnit ?: quote.official
-    val isBest = selectedQuote != null && quote.quotes.size > 1 && quote.best?.card?.id == selectedQuote.card.id
+    val wallet = rates.wallet
     LaunchedEffect(pipeline, embedded) { pipeline.setEmbedded(embedded) }
-    LaunchedEffect(pipeline, wallet.spend, wallet.home, homePerUnit) {
-        pipeline.setRates(wallet.spend, wallet.home, homePerUnit)
-    }
+    LaunchedEffect(pipeline, rates) { pipeline.setRates(rates) }
 
     // У OCR свой темп. Координаты меток обновляются по свежим кадрам отдельно.
     val executor = analysisExecutor
@@ -621,7 +613,7 @@ private fun CameraContent(
                 val desc = stringResource(
                     if (l.isOld) R.string.camera_label_old_a11y else R.string.camera_label_a11y,
                     Numbers.groupInput(Numbers.exactInput(l.value)),
-                    (l.sourceCurrency ?: wallet.spend).code,
+                    if (l.needsCurrencyChoice) stringResource(R.string.editor_pick_currency) else (l.sourceCurrency ?: wallet.spend).code,
                     l.homeAmount?.let(Numbers::moneyWhole) ?: "—",
                     wallet.home.mark,
                 )
@@ -650,14 +642,15 @@ private fun CameraContent(
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent))),
         )
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val focusedRates = rates[focus?.printedCurrency ?: wallet.spend]
             TopControls(
-                wallet = wallet,
-                card = selectedCard,
-                viaUnionPay = quote.viaUnionPay,
+                wallet = focusedRates.wallet,
+                card = focusedRates.card,
+                viaUnionPay = focusedRates.quote.viaUnionPay,
                 torch = torch,
                 embedded = embedded,
                 onBack = onBack,
-                onSelectCard = onSelectCard,
+                onSelectCard = { onSelectCard(it, focusedRates.quote.best?.card?.id) },
                 onTorch = { torch = !torch },
                 onToggleMode = {
                     onEmbeddedChange(!embedded)
@@ -726,15 +719,16 @@ private fun CameraContent(
                 exit = if (reduceMotion) ExitTransition.None else slideOutVertically(tween(200)) { it / 3 } + fadeOut(tween(160)),
             ) {
                 val info = focus ?: lastFocus[0] ?: return@AnimatedVisibility
+                val entry = rates[info.printedCurrency ?: wallet.spend]
                 FocusCard(
                     info = info,
-                    spend = info.printedCurrency ?: wallet.spend,
+                    spend = entry.wallet.spend,
                     home = wallet.home,
-                    card = selectedCard,
-                    quote = selectedQuote,
-                    referenceRate = quote.official,
-                    viaUnionPay = quote.viaUnionPay,
-                    isBest = isBest,
+                    card = entry.card.takeUnless { info.needsCurrencyChoice },
+                    quote = entry.selected,
+                    referenceRate = entry.quote.official,
+                    viaUnionPay = entry.quote.viaUnionPay,
+                    isBest = entry.isBest,
                     onOpen = { sheet = frame.value.focus?.takeIf { it.id == info.id && it.value == info.value } },
                 )
             }
@@ -749,7 +743,10 @@ private fun CameraContent(
     }
 
     sheet?.let { label ->
-        if (label.unsure || label.needsCurrencyChoice || label.sourceCurrency?.let { it != wallet.spend } == true) {
+        val printed = label.sourceCurrency ?: wallet.spend
+        val entry = rates[printed]
+        if (label.unsure || label.needsCurrencyChoice || label.homeAmount == null ||
+            paused && printed != wallet.spend) {
             PhotoPriceReview(label, wallet.spend,
                 onUse = { value, currency ->
                     sheet = null
@@ -758,14 +755,14 @@ private fun CameraContent(
                 onDismiss = { sheet = null })
         } else PriceSheet(
             amount = label.value,
-            spend = wallet.spend,
+            spend = printed,
             home = wallet.home,
             isOld = label.isOld,
-            quote = quote,
-            selectedId = selectedCard?.id,
+            quote = entry.quote,
+            selectedId = entry.card?.id,
             onToCalculator = {
                 sheet = null
-                onToCalculator(listOf(label.value), wallet.spend)
+                onToCalculator(listOf(label.value), printed)
             },
             onDismiss = { sheet = null },
         )

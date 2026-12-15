@@ -138,7 +138,8 @@ class PriceCurrency(
                 priceMarkerPattern(c),
                 min = if (c.digits == 3) BigDecimal("0.001") else unit.divide(BigDecimal.TEN),
                 max = unit.multiply(BigDecimal(100_000)),
-                dotThousands = c.style == NumberStyle.DOT,
+                // XCG labels also use Dutch grouping alongside the CLDR default for Curaçao.
+                dotThousands = c.style == NumberStyle.DOT || c == Currency.XCG,
                 longRunDigits = maxOf(7, c.magnitude + 6),
                 indian = c.style == NumberStyle.INDIAN,
                 decimals = if (c.digits == 3) 3 else 2,

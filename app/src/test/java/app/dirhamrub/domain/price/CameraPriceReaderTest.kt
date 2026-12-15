@@ -72,6 +72,10 @@ class CameraPriceReaderTest {
         expect("B/.12.30", Currency.PAB, "12.30")
         expect("ZiG 250", Currency.ZWG, "250")
         expect("Cg 19,95", Currency.XCG, "19.95")
+        expect("Cg 1,250.90", Currency.XCG, "1250.90")
+        expect("1.250,90 XCG", Currency.XCG, "1250.90")
+        expect("500 KGS", Currency.KGS, "500")
+        assertTrue(reader.read(listOf(block("500 kgs", "6 ft"))).isEmpty())
     }
 
     @Test

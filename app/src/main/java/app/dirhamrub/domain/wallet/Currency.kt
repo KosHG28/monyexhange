@@ -165,7 +165,7 @@ enum class Currency(
     WST("WST", "Самоанская тала", "Самоанская тала", "🇼🇸", 2, 0, false, NumberStyle.COMMA),
     XAF("FCFA", "Франк КФА BEAC", "Франк КФА BEAC", "🇨🇲", 0, 2, false, NumberStyle.SPACE),
     XCD("EC\$", "Восточно-карибский доллар", "Восточно-карибский доллар", "🇱🇨", 2, 0, false, NumberStyle.COMMA),
-    XCG("Cg", "Карибский гульден", "Карибский гульден", "🇨🇼", 2, 0, false, NumberStyle.DOT),
+    XCG("Cg", "Карибский гульден", "Карибский гульден", "🇨🇼", 2, 0, false, NumberStyle.COMMA),
     XOF("F CFA", "Франк КФА ВСЕАО", "Франк КФА ВСЕАО", "🇨🇮", 0, 2, false, NumberStyle.SPACE),
     XPF("CFPF", "Французский тихоокеанский франк", "Французский тихоокеанский франк", "🇳🇨", 0, 2, false, NumberStyle.SPACE),
     YER("YER", "Йеменский риал", "Йеменский риал", "🇾🇪", 0, 2, false, NumberStyle.COMMA),
